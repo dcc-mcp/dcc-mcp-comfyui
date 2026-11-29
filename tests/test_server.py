@@ -221,7 +221,7 @@ def test_all_bundled_skills_validate_without_issues():
     expected_tools = {
         "comfyui-assets": 2,
         "comfyui-game-assets": 3,
-        "comfyui-catalog": 7,
+        "comfyui-catalog": 8,
         "comfyui-queue": 4,
         "comfyui-workflow": 5,
     }
@@ -240,7 +240,7 @@ def test_all_bundled_skills_validate_without_issues():
         actual_tools[skill_name] = len(manifest["tools"])
 
     assert actual_tools == expected_tools
-    assert sum(actual_tools.values()) == 21
+    assert sum(actual_tools.values()) == 22
     assert set(skill_versions.values()) == {version("dcc-mcp-comfyui")}, skill_versions
 
 

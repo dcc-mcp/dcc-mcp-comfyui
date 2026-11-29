@@ -10,6 +10,8 @@ import folder_paths
 from aiohttp import web
 from server import PromptServer
 
+from . import live_canvas as live_canvas
+
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
