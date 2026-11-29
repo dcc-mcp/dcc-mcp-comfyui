@@ -188,6 +188,19 @@ set DCC_MCP_COMFYUI_INPUT_DIR=G:\apps\ComfyUI\input
 dcc-mcp-comfyui --comfyui-base-url http://127.0.0.1:8188
 ```
 
+### Share the active workflow with DCC-MCP Desktop
+
+Install or update the bundled `dcc_mcp_sync` custom node using the setup above,
+restart ComfyUI and reload its frontend. Open ComfyUI through its loopback
+address. In **Extensions → DCC-MCP**, select **Toggle DCC-MCP Live Canvas
+sharing**, then choose the ComfyUI instance in Desktop's **Canvas** tab.
+
+The preview includes unsaved node layout edits and connections from the active
+graph. It publishes node titles, identifiers, positions, sizes and links.
+Widget values, prompts, image previews and local paths are excluded from the
+graph payload. The same menu command stops sharing, and inactive snapshots
+expire after eight seconds.
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -203,12 +216,12 @@ dcc-mcp-comfyui --comfyui-base-url http://127.0.0.1:8188
 
 ## Skills
 
-The wheel includes five validated Skills and 21 typed tools:
+The wheel includes five validated Skills and 22 typed tools:
 
 | Skill | Tools | Boundary |
 |---|---:|---|
 | `comfyui-workflow` | 5 | Validate, submit, monitor, resolve prompt-owned artifacts, and stage versioned 3D assets |
-| `comfyui-catalog` | 7 | Features, model folders, models, embeddings, node summaries/contracts, and redacted runtime status |
+| `comfyui-catalog` | 8 | Features, model folders, models, embeddings, node summaries/contracts, redacted runtime status, and opt-in live canvas layout |
 | `comfyui-queue` | 4 | Redacted queue inspection, exact cancellation/history deletion, and memory reclamation |
 | `comfyui-assets` | 2 | Bounded image upload and atomic prompt-owned artifact download |
 | `comfyui-game-assets` | 3 | Offline recipe discovery, live dependency preflight, and one-shot generation submission |
