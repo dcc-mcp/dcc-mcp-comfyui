@@ -406,7 +406,7 @@ def test_release_candidate_ci_assertion_uses_canonical_adapter_version(tmp_path:
     sitecustomize_path = tmp_path / "sitecustomize.py"
     sitecustomize_path.write_text(
         "import importlib.metadata\n"
-        "versions = {'dcc-mcp-core': '0.20.8', 'dcc-mcp-comfyui': '0.1.3'}\n"
+        "versions = {'dcc-mcp-core': '0.22.2', 'dcc-mcp-comfyui': '0.1.3'}\n"
         "importlib.metadata.version = versions.__getitem__\n",
         encoding="utf-8",
     )
@@ -423,7 +423,7 @@ def test_release_candidate_ci_assertion_uses_canonical_adapter_version(tmp_path:
     command = shlex.split(assertion_command)
     assert command[0] == "python"
     environment = os.environ.copy()
-    environment["EXPECTED_CORE"] = "0.20.8"
+    environment["EXPECTED_CORE"] = "0.22.2"
     environment["PYTHONPATH"] = os.pathsep.join(
         [str(tmp_path), environment["PYTHONPATH"]] if environment.get("PYTHONPATH") else [str(tmp_path)]
     )
@@ -442,7 +442,7 @@ def test_release_candidate_ci_assertion_uses_canonical_adapter_version(tmp_path:
 
     sitecustomize_path.write_text(
         "import importlib.metadata\n"
-        "versions = {'dcc-mcp-core': '0.20.8', 'dcc-mcp-comfyui': '0.1.2'}\n"
+        "versions = {'dcc-mcp-core': '0.22.2', 'dcc-mcp-comfyui': '0.1.2'}\n"
         "importlib.metadata.version = versions.__getitem__\n",
         encoding="utf-8",
     )
@@ -506,13 +506,13 @@ def test_checked_in_uv_lock_matches_release_version() -> None:
 
 def test_core_floor_matches_runtime_docs_and_bundled_skills() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    expected_spec = "dcc-mcp-core>=0.20.8,<1.0.0"
+    expected_spec = "dcc-mcp-core>=0.22.2,<1.0.0"
 
-    assert install_lifecycle.MIN_CORE_VERSION == "0.20.8"
+    assert install_lifecycle.MIN_CORE_VERSION == "0.22.2"
     assert expected_spec in pyproject["project"]["dependencies"]
     install_guide = (REPO_ROOT / "install.md").read_text(encoding="utf-8")
     assert expected_spec in install_guide
-    assert install_guide.count(">=0.20.8,<1.0.0") == 2
+    assert install_guide.count(">=0.22.2,<1.0.0") == 2
     for skill_path in sorted((REPO_ROOT / "src" / "dcc_mcp_comfyui" / "skills").glob("*/SKILL.md")):
         skill = skill_path.read_text(encoding="utf-8")
         assert expected_spec in skill

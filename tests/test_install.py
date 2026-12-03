@@ -418,7 +418,7 @@ def test_verify_fails_closed_when_receipted_custom_node_was_modified(tmp_path, c
 def test_packaged_install_schema_has_stable_contract():
     schema = load_install_sop_schema()
 
-    assert schema["$id"].endswith("adapter-install-sop-v1.schema.json")
+    assert schema["$id"].endswith("adapter-install-sop-v2.schema.json")
     assert schema["properties"]["schema_version"]["const"] == 1
     assert {
         "schema_version",

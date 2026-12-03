@@ -17,7 +17,7 @@ metadata:
 
 Use `list_asset_recipes` before choosing a workflow. It works without ComfyUI
 and returns model sources, licenses, download sizes, hardware guidance, supported
-parameters and setup steps. Runtime: Python 3.10+, `dcc-mcp-core>=0.20.8,<1.0.0`.
+parameters and setup steps. Runtime: Python 3.10+, `dcc-mcp-core>=0.22.2,<1.0.0`.
 Package and CI validation do not establish readiness of a live ComfyUI host.
 
 ## When ComfyUI is offline or missing
