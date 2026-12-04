@@ -51,7 +51,39 @@ within the approved plan.
   `main.py` and `custom_nodes`, a trusted producer export root, and the active
   ComfyUI input root.
 
-Install or upgrade the published wheel first:
+The DCC-MCP CLI is the standard installation and activation path. Install the
+official `dccmcp` executable from the
+[DCC-MCP CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli). Older
+installations may provide `dcc-mcp-cli` as a compatibility alias; use the same
+arguments with whichever name is available. Review the installer before
+running it, then confirm the executable:
+
+```sh
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+dccmcp --version
+```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+dccmcp --version
+```
+
+Install the adapter from the catalog, enable it in the running host, and verify
+that the ComfyUI instance is registered:
+
+```sh
+dccmcp marketplace search --query dcc-mcp-comfyui
+dccmcp marketplace install dcc-mcp-comfyui --reload
+dccmcp list --dcc-type comfyui
+```
+
+For a Python-only environment that does not use the shared CLI, the wheel
+remains a host-side supplement. It installs the standalone adapter but does not
+register it in the CLI catalog. Install or upgrade the published wheel first:
 
 ```bash
 python -m pip install --upgrade dcc-mcp-comfyui
@@ -74,7 +106,7 @@ upgrades of ComfyUI itself remain operator-owned.
 
 ## Agent quick path
 
-1. Install the published wheel into the exact Python that will run the adapter.
+1. Install the official `dccmcp` CLI and install the adapter from its catalog.
 2. Start official ComfyUI, then run
    `dcc-mcp-comfyui verify --json --comfyui-base-url <ORIGIN>`.
 3. Continue official workflows on exit 0 with

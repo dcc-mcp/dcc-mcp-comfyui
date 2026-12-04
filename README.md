@@ -32,11 +32,39 @@ codex plugin add dcc-mcp@dcc-mcp
 ```
 
 For Claude Code, CodeBuddy, Cursor, Gemini CLI, and other supported agents, use
-the [official installation guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install). Start ComfyUI,
-enable this adapter, and verify that the running instance is registered:
+the [official installation guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+
+The official `dccmcp` CLI is the standard installation and activation path.
+Install it from the [DCC-MCP CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli).
+Older installations may provide `dcc-mcp-cli` as a compatibility alias; use the
+same arguments with whichever name is available. Review the installer before
+running it, then confirm the executable:
+
+```sh
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+dccmcp --version
+```
 
 ```powershell
-dcc-mcp-cli list
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+dccmcp --version
+```
+
+Windows users can also use `winget install --id DccMcp.DccMcpCli --exact`;
+macOS users can use `brew tap dcc-mcp/tap && brew install dccmcp`. See the CLI
+repository for release assets and platform details.
+
+Install the adapter from the catalog, enable it in the running host, and verify
+that the ComfyUI instance is registered:
+
+```sh
+dccmcp marketplace search --query dcc-mcp-comfyui
+dccmcp marketplace install dcc-mcp-comfyui --reload
+dccmcp list --dcc-type comfyui
 ```
 
 Then ask your agent:
@@ -163,8 +191,23 @@ See the [offline-host setup flow](install.md#offline-host-handoff-and-authorizat
 See the canonical [agent-first Install SOP](install.md) for official API
 verification and optional transactional sync-node installation.
 
+The CLI can discover and call the typed tools directly. Start ComfyUI locally
+(in another terminal) and confirm the workflow capability before generating:
+
+```sh
+dccmcp mcp initialize --url http://127.0.0.1:9765/mcp
+dccmcp mcp tools list --url http://127.0.0.1:9765/mcp --dcc-type comfyui
+dccmcp mcp tools call --url http://127.0.0.1:9765/mcp --dcc-type comfyui \
+  --name get_features --json '{}'
+```
+
+### Host-side supplement
+
+For a Python-only environment that does not use the shared CLI, the wheel
+remains a supplement. It installs the standalone adapter but does not register
+it in the CLI catalog. The adapter's own lifecycle commands remain available:
+
 ```bash
-# Install
 pip install dcc-mcp-comfyui
 
 # Start ComfyUI locally (in another terminal)

@@ -72,6 +72,35 @@ DCC-MCP 的 ComfyUI 适配器，让 AI Agent 通过本地 REST API 验证工作�
 先在指定 ComfyUI 实例发现并描述工具；提交后查询到终态，再下载该 prompt 的产物。
 CLI 通用接入参见[官网 Agent 工作流](https://dcc-mcp.github.io/zh/agents)。
 
+官方 `dccmcp` CLI 是标准安装与启用路径，请从
+[DCC-MCP CLI 发布仓库](https://github.com/dcc-mcp/dcc-mcp-cli)安装。
+旧安装可能提供兼容命令 `dcc-mcp-cli`，参数相同。先审阅安装脚本再执行，并确认版本：
+
+```sh
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+dccmcp --version
+```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+dccmcp --version
+```
+
+Windows 也可使用 `winget install --id DccMcp.DccMcpCli --exact`；macOS 可使用
+`brew tap dcc-mcp/tap && brew install dccmcp`。平台细节见 CLI 仓库。
+
+通过 catalog 安装适配器、在运行中的宿主启用，并确认 ComfyUI 实例已注册：
+
+```sh
+dccmcp marketplace search --query dcc-mcp-comfyui
+dccmcp marketplace install dcc-mcp-comfyui --reload
+dccmcp list --dcc-type comfyui
+```
+
 ### 已安装版本包含新配方吗？
 
 检查连接的宿主是否能发现 `comfyui-game-assets`，不能只看包版本。
@@ -93,6 +122,20 @@ ComfyUI 不在线时，Agent 会先说明连接状态，提供启动/配置已�
 不重复询问。[离线宿主配置流程](install.md#offline-host-handoff-and-authorization)。
 
 [安装 SOP](install.md) 包含官方 API 验证，以及可选同步节点的事务安装、升级和卸载。
+
+CLI 也可直接发现并调用类型化工具。先在另一个终端启动 ComfyUI，再确认工作流能力：
+
+```sh
+dccmcp mcp initialize --url http://127.0.0.1:9765/mcp
+dccmcp mcp tools list --url http://127.0.0.1:9765/mcp --dcc-type comfyui
+dccmcp mcp tools call --url http://127.0.0.1:9765/mcp --dcc-type comfyui \
+  --name get_features --json '{}'
+```
+
+### 宿主侧补充
+
+对于不使用共享 CLI 的纯 Python 环境，wheel 仅作为补充安装方式；它不会把适配器
+注册到 CLI catalog。适配器自身的生命周期命令仍然可用：
 
 ```bash
 pip install dcc-mcp-comfyui
