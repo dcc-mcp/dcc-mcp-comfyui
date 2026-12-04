@@ -74,32 +74,42 @@ CLI 通用接入参见[官网 Agent 工作流](https://dcc-mcp.github.io/zh/agen
 
 官方 `dccmcp` CLI 是标准安装与启用路径，请从
 [DCC-MCP CLI 发布仓库](https://github.com/dcc-mcp/dcc-mcp-cli)安装。
-旧安装可能提供兼容命令 `dcc-mcp-cli`，参数相同。先审阅安装脚本再执行，并确认版本：
+旧安装可能提供兼容命令 `dcc-mcp-cli`，参数相同。先审阅安装脚本再执行：
 
 ```sh
 curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
 cat install-cli.sh
 sh ./install-cli.sh
-dccmcp --version
 ```
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
 Get-Content -Raw .\install-cli.ps1
 & .\install-cli.ps1
+```
+
+Unix 安装脚本只打印把安装目录加入 `PATH` 的提示；Windows 安装脚本要求新开终端。
+请按提示把目录加入 `PATH`（Windows 重新打开终端），再确认版本：
+
+```sh
 dccmcp --version
 ```
 
 Windows 也可使用 `winget install --id DccMcp.DccMcpCli --exact`；macOS 可使用
 `brew tap dcc-mcp/tap && brew install dccmcp`。平台细节见 CLI 仓库。
 
-通过 catalog 安装适配器、在运行中的宿主启用，并确认 ComfyUI 实例已注册：
+适配器须用 `install --dcc-type` 安装，不能通过 marketplace：`marketplace` 只搜索并
+安装 Skill 包。默认的 `install` 调用是只读的，仅输出可审计的计划；加上
+`--execute --json` 才会执行。先审阅计划再执行，最后确认实例已注册：
 
 ```sh
-dccmcp marketplace search --query dcc-mcp-comfyui
-dccmcp marketplace install dcc-mcp-comfyui --reload
-dccmcp list --dcc-type comfyui
+dccmcp install --dcc-type comfyui
+dccmcp install --dcc-type comfyui --execute --json
+dccmcp list
 ```
+
+`dccmcp list` 只接受 `--gateway <profile>`，没有 `--dcc-type` 参数。
+请确认运行中的适配器报告 `dcc_type=comfyui`。
 
 ### 已安装版本包含新配方吗？
 
@@ -123,12 +133,14 @@ ComfyUI 不在线时，Agent 会先说明连接状态，提供启动/配置已�
 
 [安装 SOP](install.md) 包含官方 API 验证，以及可选同步节点的事务安装、升级和卸载。
 
-CLI 也可直接发现并调用类型化工具。先在另一个终端启动 ComfyUI，再确认工作流能力：
+CLI 的通用 MCP 命令可在适配器本地 MCP 端点直接调用类型化工具。这些 `mcp` 命令
+只接受 `--url`，不支持 `--dcc-type` 或 `--instance-id`；按 DCC 路由的写法请用
+`dccmcp list` / `dccmcp call`。先确认工作流能力，再生成内容：
 
 ```sh
 dccmcp mcp initialize --url http://127.0.0.1:9765/mcp
-dccmcp mcp tools list --url http://127.0.0.1:9765/mcp --dcc-type comfyui
-dccmcp mcp tools call --url http://127.0.0.1:9765/mcp --dcc-type comfyui \
+dccmcp mcp tools list --url http://127.0.0.1:9765/mcp
+dccmcp mcp tools call --url http://127.0.0.1:9765/mcp \
   --name get_features --json '{}'
 ```
 

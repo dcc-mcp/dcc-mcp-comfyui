@@ -56,30 +56,41 @@ official `dccmcp` executable from the
 [DCC-MCP CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli). Older
 installations may provide `dcc-mcp-cli` as a compatibility alias; use the same
 arguments with whichever name is available. Review the installer before
-running it, then confirm the executable:
+running it:
 
 ```sh
 curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
 cat install-cli.sh
 sh ./install-cli.sh
-dccmcp --version
 ```
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
 Get-Content -Raw .\install-cli.ps1
 & .\install-cli.ps1
+```
+
+The Unix installer only prints an instruction to add its install directory to
+`PATH`; the Windows installer asks you to open a new terminal. Add the reported
+directory to `PATH` (Windows: reopen the terminal), then confirm the executable:
+
+```sh
 dccmcp --version
 ```
 
-Install the adapter from the catalog, enable it in the running host, and verify
-that the ComfyUI instance is registered:
+Install the adapter with `install --dcc-type`. The marketplace commands search
+and install Skill packages, not adapters. The default `install` call is
+read-only and prints an auditable plan; `--execute --json` applies that plan.
+Review the plan before executing, then verify the live instance:
 
 ```sh
-dccmcp marketplace search --query dcc-mcp-comfyui
-dccmcp marketplace install dcc-mcp-comfyui --reload
-dccmcp list --dcc-type comfyui
+dccmcp install --dcc-type comfyui
+dccmcp install --dcc-type comfyui --execute --json
+dccmcp list
 ```
+
+`dccmcp list` accepts only `--gateway <profile>`; it has no `--dcc-type` option.
+Confirm the running adapter reports `dcc_type=comfyui`.
 
 For a Python-only environment that does not use the shared CLI, the wheel
 remains a host-side supplement. It installs the standalone adapter but does not
@@ -106,7 +117,8 @@ upgrades of ComfyUI itself remain operator-owned.
 
 ## Agent quick path
 
-1. Install the official `dccmcp` CLI and install the adapter from its catalog.
+1. Install the official `dccmcp` CLI, review its `install --dcc-type comfyui`
+   plan, then execute it with `--execute --json`.
 2. Start official ComfyUI, then run
    `dcc-mcp-comfyui verify --json --comfyui-base-url <ORIGIN>`.
 3. Continue official workflows on exit 0 with
