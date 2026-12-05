@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.7](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.6...v0.1.7) (2026-12-05)
+
+
+### Bug Fixes
+
+* require DCC-MCP Core 0.22.2 ([b7197ae](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/b7197aea49ae129d3b7273d4a8bac6c6a820c550))
+* require dcc-mcp-core 0.22.2 for the shared registry ([#41](https://github.com/dcc-mcp/dcc-mcp-comfyui/issues/41)) ([4161d26](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/4161d264016b9c14a625ce1359914bbbb481bc0c))
+
+
+### Documentation
+
+* clarify DCC-MCP brand and MIT attribution ([#35](https://github.com/dcc-mcp/dcc-mcp-comfyui/issues/35)) ([5531eae](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/5531eaedceb0400fbf9b7e074ccabdf18c6a6de8))
+* correct CLI install and verification commands ([e2e7852](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/e2e7852107a532bb954b9eeb444adb1f33fccbeb))
+* refresh the generated DCC-MCP host matrix pointer ([1ac986e](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/1ac986e8e3487489c9c6fb28d87829d29c814e98))
+* refresh the generated DCC-MCP host matrix pointer ([b0818f7](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/b0818f7cd31cc90c626caeed9f40d0f84c0411fb))
+* refresh the generated DCC-MCP host matrix pointer ([#37](https://github.com/dcc-mcp/dcc-mcp-comfyui/issues/37)) ([9792e46](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/9792e46689b01efa2f8bc0c30829a2f070c9d3bc))
+* standardize CLI setup and raise Core baseline ([eea2943](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/eea29433a2062fba0866e5a1edcf26306664c036))
+* standardize CLI setup path ([a2b5866](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/a2b58661657d9aa48938db91d43a9029f15cbdc2))
+
 ## [0.1.6](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.5...v0.1.6) (2026-10-17)
 
 
