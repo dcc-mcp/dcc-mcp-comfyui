@@ -20,7 +20,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "dcc-mcp-core>=0.20.8,<1.0.0",
+    "dcc-mcp-core>=0.22.2,<1.0.0",
     "httpx>=0.25.0",
 ]
 

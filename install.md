@@ -45,13 +45,56 @@ within the approved plan.
 ## Requirements
 
 - Python 3.10 or newer.
-- `dcc-mcp-core>=0.20.8,<1.0.0` in the same interpreter as the adapter.
+- `dcc-mcp-core>=0.22.2,<1.0.0` in the same interpreter as the adapter.
 - ComfyUI 0.32.0 or newer for official API workflows.
 - Optional revision sync: built-in `Load3D`, the exact ComfyUI root containing
   `main.py` and `custom_nodes`, a trusted producer export root, and the active
   ComfyUI input root.
 
-Install or upgrade the published wheel first:
+The DCC-MCP CLI is the standard installation and activation path. Install the
+official `dccmcp` executable from the
+[DCC-MCP CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli). Older
+installations may provide `dcc-mcp-cli` as a compatibility alias; use the same
+arguments with whichever name is available. Review the installer before
+running it:
+
+```sh
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+```
+
+The Unix installer only prints an instruction to add its install directory to
+`PATH`; the Windows installer asks you to open a new terminal. Add the reported
+directory to `PATH` (Windows: reopen the terminal), then confirm the executable:
+
+```sh
+dccmcp --version
+```
+
+Install the adapter with `install --dcc-type`. The marketplace commands search
+and install Skill packages, not adapters. The default `install` call is
+read-only and prints an auditable plan; `--execute --json` applies that plan.
+Review the plan before executing, then verify the live instance:
+
+```sh
+dccmcp install --dcc-type comfyui
+dccmcp install --dcc-type comfyui --execute --json
+dccmcp list
+```
+
+`dccmcp list` accepts only `--gateway <profile>`; it has no `--dcc-type` option.
+Confirm the running adapter reports `dcc_type=comfyui`.
+
+For a Python-only environment that does not use the shared CLI, the wheel
+remains a host-side supplement. It installs the standalone adapter but does not
+register it in the CLI catalog. Install or upgrade the published wheel first:
 
 ```bash
 python -m pip install --upgrade dcc-mcp-comfyui
@@ -67,14 +110,15 @@ ComfyUI, scrapes a latest release, or writes an adapter-owned binary cache.
 | Windows | Python 3.10+, ComfyUI 0.32.0+, standard or portable layout |
 | macOS | Python 3.10+, ComfyUI 0.32.0+ source/application-managed layout |
 | Linux | Python 3.10+, ComfyUI 0.32.0+ source or managed-host layout |
-| DCC-MCP Core | `>=0.20.8,<1.0.0` |
+| DCC-MCP Core | `>=0.22.2,<1.0.0` |
 
 All platforms use the same HTTP and custom-node contract. Distribution and
 upgrades of ComfyUI itself remain operator-owned.
 
 ## Agent quick path
 
-1. Install the published wheel into the exact Python that will run the adapter.
+1. Install the official `dccmcp` CLI, review its `install --dcc-type comfyui`
+   plan, then execute it with `--execute --json`.
 2. Start official ComfyUI, then run
    `dcc-mcp-comfyui verify --json --comfyui-base-url <ORIGIN>`.
 3. Continue official workflows on exit 0 with

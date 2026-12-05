@@ -13,7 +13,7 @@ metadata:
 
 # ComfyUI Workflow
 
-Runtime contract: `dcc-mcp-core>=0.20.8,<1.0.0`. Package and CI validation do
+Runtime contract: `dcc-mcp-core>=0.22.2,<1.0.0`. Package and CI validation do
 not establish readiness of a live ComfyUI host.
 
 Manage ComfyUI workflows: validate, submit, monitor status, resolve prompt-owned

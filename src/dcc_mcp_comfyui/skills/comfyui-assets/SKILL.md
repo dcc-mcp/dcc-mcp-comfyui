@@ -13,7 +13,7 @@ metadata:
 
 # ComfyUI Assets
 
-Runtime contract: `dcc-mcp-core>=0.20.8,<1.0.0`. Package and CI validation do
+Runtime contract: `dcc-mcp-core>=0.22.2,<1.0.0`. Package and CI validation do
 not establish readiness of a live ComfyUI host.
 
 Move bounded files across the ComfyUI API boundary. Uploads return byte-count
