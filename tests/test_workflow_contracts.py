@@ -179,7 +179,7 @@ def _validate_ci_contract(text: str) -> None:
 
     test_job = jobs["test"]
     include = test_job["strategy"]["matrix"]["include"]
-    assert {entry["core-version"] for entry in include} == {"0.20.8", "0.20.19"}
+    assert {entry["core-version"] for entry in include} == {"0.22.2"}
     _, install = _step(test_job, "Install resolved adapter and Core")
     assert 'python -m pip install -e ".[dev]" "dcc-mcp-core==${{ matrix.core-version }}"' in install["run"]
     _, verify = _step(test_job, "Verify resolved dependency versions")
@@ -193,12 +193,12 @@ def _validate_ci_contract(text: str) -> None:
     _, skill_lint = _step(lint_job, "Validate bundled Skills")
     assert skill_lint["run"] == "python scripts/ci/lint_skills.py"
     lint_runs = "\n".join(step.get("run", "") for step in _steps(lint_job))
-    assert 'python -m pip install -e ".[dev]" "dcc-mcp-core==0.20.19"' in lint_runs
+    assert 'python -m pip install -e ".[dev]" "dcc-mcp-core==0.22.2"' in lint_runs
     assert "python -m pip check" in lint_runs
 
     integration = jobs["comfyui-integration"]
     _, integration_install = _step(integration, "Install ComfyUI and resolved adapter contracts")
-    assert 'python -m pip install -e . "dcc-mcp-core==0.20.19"' in integration_install["run"]
+    assert 'python -m pip install -e . "dcc-mcp-core==0.22.2"' in integration_install["run"]
     assert "python -m pip check" in integration_install["run"]
 
 

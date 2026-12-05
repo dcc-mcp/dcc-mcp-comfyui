@@ -13,7 +13,7 @@ metadata:
 
 # ComfyUI Queue
 
-Runtime contract: `dcc-mcp-core>=0.20.8,<1.0.0`. Package and CI validation do
+Runtime contract: `dcc-mcp-core>=0.22.2,<1.0.0`. Package and CI validation do
 not establish readiness of a live ComfyUI host.
 
 Inspect queue identifiers and perform bounded operational recovery. Queue reads
