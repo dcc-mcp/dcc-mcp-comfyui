@@ -22,7 +22,7 @@ _Real local capture: Blender sphere -> half-mesh revision -> content-addressed p
 <!-- dcc-mcp-agent-quickstart:start -->
 ## Use ComfyUI with AI agents
 
-Install the official DCC Buddy Agent Skill. Codex users can use the native plugin
+Install the official DCC-MCP Agent Skill. Codex users can use the native plugin
 marketplace:
 
 ```powershell
