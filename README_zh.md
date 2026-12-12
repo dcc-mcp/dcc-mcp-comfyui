@@ -1,16 +1,15 @@
-# dcc-mcp-comfyui
+# DCC Buddy for ComfyUI
 
 [English](README.md) | 简体中文
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-mcp-comfyui-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/dcc-mcp-comfyui.svg">
-    <img src="docs/assets/dcc-mcp-comfyui.svg" alt="DCC-MCP · COMFYUI" width="600">
+    <img src="docs/assets/dcc-mcp-comfyui.svg" alt="DCC Buddy for ComfyUI" width="600">
   </picture>
 </p>
 
-DCC-MCP 的 ComfyUI 适配器，让 AI Agent 通过本地 REST API 验证工作流、提交队列任务并取回产物。
+DCC Buddy 的 ComfyUI 适配器，让 AI Agent 通过本地 REST API 验证工作流、提交队列任务并取回产物。
 可用于生成游戏 UI 插画、图标、透明 PNG 和 GLB 道具：先帮助用户选择方案，再检查实时宿主、提交任务并交付文件供验收。
 
 ![Blender 网格修订发布到 ComfyUI Load3D 并刷新预览](docs/assets/comfyui-3d-sync-showcase.gif)
@@ -73,7 +72,7 @@ DCC-MCP 的 ComfyUI 适配器，让 AI Agent 通过本地 REST API 验证工作�
 CLI 通用接入参见[官网 Agent 工作流](https://dcc-mcp.github.io/zh/agents)。
 
 官方 `dccmcp` CLI 是标准安装与启用路径，请从
-[DCC-MCP CLI 发布仓库](https://github.com/dcc-mcp/dcc-mcp-cli)安装。
+[DCC Buddy CLI 发布仓库](https://github.com/dcc-mcp/dcc-mcp-cli)安装。
 旧安装可能提供兼容命令 `dcc-mcp-cli`，参数相同。先审阅安装脚本再执行：
 
 ```sh

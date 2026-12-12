@@ -1,0 +1,5 @@
+# Keep the reviewed adapter SVG bytes stable across checkouts.
+/docs/assets/dcc-mcp-comfyui.svg text eol=lf
+/docs/assets/dcc-mcp-comfyui-dark.svg text eol=lf
+/docs/assets/dcc-buddy-comfyui-icon.svg text eol=lf
+/docs/assets/dcc-buddy-comfyui-icon-dark.svg text eol=lf
