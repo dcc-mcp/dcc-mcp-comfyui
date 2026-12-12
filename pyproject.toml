@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "dcc-mcp-comfyui"
 version = "0.1.7"
-description = "ComfyUI MCP adapter for local game images, transparent PNG assets, and GLB models through typed REST workflows"
+description = "DCC Buddy for ComfyUI — Run local image and 3D workflows through MCP"
 authors = [{ name = "Long Hao", email = "hal.long@outlook.com" }]
 readme = "README.md"
 license = { text = "MIT" }

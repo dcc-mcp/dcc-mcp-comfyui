@@ -1,4 +1,9 @@
-# Install DCC-MCP ComfyUI
+# Install DCC Buddy for ComfyUI
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-comfyui-icon-dark.svg">
+  <img align="right" src="docs/assets/dcc-buddy-comfyui-icon.svg" width="32" height="32" alt="">
+</picture>
 
 This is the canonical, agent-first Install SOP for the ComfyUI adapter. Its raw
 instructions URL is:
@@ -51,9 +56,9 @@ within the approved plan.
   `main.py` and `custom_nodes`, a trusted producer export root, and the active
   ComfyUI input root.
 
-The DCC-MCP CLI is the standard installation and activation path. Install the
+The DCC Buddy CLI is the standard installation and activation path. Install the
 official `dccmcp` executable from the
-[DCC-MCP CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli). Older
+[DCC Buddy CLI distribution](https://github.com/dcc-mcp/dcc-mcp-cli). Older
 installations may provide `dcc-mcp-cli` as a compatibility alias; use the same
 arguments with whichever name is available. Review the installer before
 running it:
@@ -110,7 +115,7 @@ ComfyUI, scrapes a latest release, or writes an adapter-owned binary cache.
 | Windows | Python 3.10+, ComfyUI 0.32.0+, standard or portable layout |
 | macOS | Python 3.10+, ComfyUI 0.32.0+ source/application-managed layout |
 | Linux | Python 3.10+, ComfyUI 0.32.0+ source or managed-host layout |
-| DCC-MCP Core | `>=0.22.2,<1.0.0` |
+| DCC Buddy Core | `>=0.22.2,<1.0.0` |
 
 All platforms use the same HTTP and custom-node contract. Distribution and
 upgrades of ComfyUI itself remain operator-owned.
@@ -307,6 +312,6 @@ placeholder.
 - `windows_file_lock`: save work, stop only the reported ComfyUI process, and
   repeat the returned command. No UI automation is attempted.
 
-The DCC-MCP Core catalog still needs to publish this runbook as the adapter's
+The DCC Buddy Core catalog still needs to publish this runbook as the adapter's
 `instructions_url`; that cross-repository catalog entry is not installed or
 claimed by this repository lifecycle.

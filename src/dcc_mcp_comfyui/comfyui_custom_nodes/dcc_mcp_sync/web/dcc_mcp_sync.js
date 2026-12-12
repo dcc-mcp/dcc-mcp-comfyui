@@ -30,7 +30,7 @@ app.registerExtension({
         if (!channelId || !assetId) {
           app.extensionManager.toast.add({
             severity: "error",
-            summary: "DCC-MCP Sync",
+            summary: "DCC Buddy Sync",
             detail: "Set the DCC MCP Channel ID and Asset ID node properties first.",
           });
           return;
@@ -49,13 +49,13 @@ app.registerExtension({
           this.setDirtyCanvas(true, true);
           app.extensionManager.toast.add({
             severity: "success",
-            summary: "DCC-MCP Sync",
+            summary: "DCC Buddy Sync",
             detail: `Loaded revision ${latest.revision}`,
           });
         } catch (error) {
           app.extensionManager.toast.add({
             severity: "error",
-            summary: "DCC-MCP Sync",
+            summary: "DCC Buddy Sync",
             detail: String(error?.message ?? error),
           });
         }
