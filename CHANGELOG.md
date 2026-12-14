@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.8](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.7...v0.1.8) (2026-12-12)
+
+
+### Features
+
+* refresh DCC Buddy branding for ComfyUI ([a44d3fc](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/a44d3fcb06afc5368f5f1563adddce1b37cd4c3d))
+* refresh DCC Buddy branding for ComfyUI ([46b87b4](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/46b87b4f221bb3165171ae7d3730b4ef5eeb191b))
+
+
+### Documentation
+
+* retain the compatible ComfyUI skill identifier ([0797bd8](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/0797bd887ff7aa123163999fc69202fa76db39a6))
+
 ## [0.1.7](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.6...v0.1.7) (2026-12-05)
 
 
