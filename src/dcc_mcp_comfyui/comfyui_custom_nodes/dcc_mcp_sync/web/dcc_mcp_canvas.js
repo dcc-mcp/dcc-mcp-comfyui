@@ -5,15 +5,14 @@ const route = "/dcc-mcp-sync/live-canvas";
 const command = "dcc-mcp.live-canvas.toggle";
 let publisher;
 let timer;
-let pending;
 
 function topology() {
   const workflow = app.canvas?.graph?.serialize() ?? app.graph.serialize();
   const nodes = (workflow.nodes ?? []).slice(0, 400).map((node) => ({
     id: String(node.id),
-    title: String(node.title || node.type || "Node").slice(0, 96),
-    position: Array.from(node.pos ?? [0, 0]).slice(0, 2),
-    size: Array.from(node.size ?? [160, 80]).slice(0, 2).map((size) => Math.max(1, size)),
+    title: Array.from(String(node.title || node.type || "Node")).slice(0, 96).join(""),
+    position: Array.from(node.pos ?? [0, 0]).slice(0, 2).map((value) => Math.min(1_000_000, Math.max(-1_000_000, value))),
+    size: Array.from(node.size ?? [160, 80]).slice(0, 2).map((size) => Math.min(10_000, Math.max(1, size))),
   }));
   const ids = new Set(nodes.map(({ id }) => id));
   const links = Object.values(workflow.links ?? {}).map((link) => ({
@@ -37,8 +36,7 @@ function post(payload, keepalive = false) {
 async function refresh(id) {
   try {
     if (document.visibilityState === "visible") {
-      pending = post({ publisher: id, canvas: topology() });
-      const response = await pending;
+      const response = await post({ publisher: id, canvas: topology() });
       if (!response.ok) throw new Error(await response.text());
     }
   } catch (error) {
@@ -47,8 +45,6 @@ async function refresh(id) {
       notify("error", String(error?.message ?? error));
     }
     return;
-  } finally {
-    pending = undefined;
   }
   if (publisher === id) timer = window.setTimeout(() => void refresh(id), 1200);
 }
@@ -58,8 +54,7 @@ function stop() {
   publisher = undefined;
   window.clearTimeout(timer);
   if (!active) return;
-  return Promise.resolve(pending).catch(() => undefined)
-    .then(() => post({ publisher: active, stop: true }, true)).catch(() => undefined);
+  return post({ publisher: active, stop: true }, true).catch(() => undefined);
 }
 
 let stopping;

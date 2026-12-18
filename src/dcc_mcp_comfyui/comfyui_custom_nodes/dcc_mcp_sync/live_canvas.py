@@ -16,6 +16,7 @@ _ROUTE = "/dcc-mcp-sync/live-canvas"
 _TTL_SECONDS = 8
 _MAX_BYTES = 256 * 1024
 _snapshot: tuple[str, float, dict] | None = None
+_stopped_publishers: dict[str, float] = {}
 
 
 def _loopback(host: str) -> bool:
@@ -119,13 +120,20 @@ async def publish_live_canvas(request: web.Request) -> web.Response:
     _guard(request, publisher=True)
     payload = await _publish_payload(request)
     publisher = payload["publisher"]
+    now = time.monotonic()
+    for stopped, expires in list(_stopped_publishers.items()):
+        if expires <= now:
+            del _stopped_publishers[stopped]
     current = _active()
-    if current and current[0] != publisher:
-        raise web.HTTPConflict(text="Another ComfyUI tab is already sharing")
     if payload.get("stop") is True:
+        _stopped_publishers[publisher] = now + _TTL_SECONDS
         if current and current[0] == publisher:
             _snapshot = None
         return web.Response(status=204)
+    if publisher in _stopped_publishers:
+        return web.Response(status=204)
+    if current and current[0] != publisher:
+        raise web.HTTPConflict(text="Another ComfyUI tab is already sharing")
     try:
         graph = _topology(payload["canvas"])
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:

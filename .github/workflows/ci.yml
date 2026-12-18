@@ -48,6 +48,8 @@ jobs:
           python scripts/ci/check_uv_lock.py --installed
       - name: Run tests
         run: python -m pytest
+      - name: Test live canvas publisher
+        run: node --test tests/js/live_canvas.test.cjs
 
   lint-and-build:
     name: Lint, package, and validate Skills
