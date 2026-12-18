@@ -1,4 +1,3 @@
-
 """Opt-in, loopback-only snapshots of the active workflow topology."""
 
 from __future__ import annotations
@@ -81,7 +80,9 @@ def _topology(value: object) -> dict:
         if node_id in ids or not isinstance(title, str) or not 0 < len(title) <= 96:
             raise ValueError("Invalid or duplicate canvas node")
         ids.add(node_id)
-        projected.append({"id": node_id, "title": title, "position": _pair(node["position"]), "size": _pair(node["size"], size=True)})
+        projected.append(
+            {"id": node_id, "title": title, "position": _pair(node["position"]), "size": _pair(node["size"], size=True)}
+        )
     connections = [(_id(link["source"]), _id(link["target"])) for link in links]
     if any(source not in ids or target not in ids for source, target in connections):
         raise ValueError("Canvas link references a missing node")

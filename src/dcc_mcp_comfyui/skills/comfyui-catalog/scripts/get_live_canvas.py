@@ -1,4 +1,3 @@
-
 """Read the opted-in live ComfyUI layout."""
 
 from dcc_mcp_core.skill import run_main, skill_entry, skill_success
