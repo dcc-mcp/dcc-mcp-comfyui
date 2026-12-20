@@ -307,6 +307,14 @@ class ComfyUIBridge:
         bounded = _bounded_limit(limit)
         return sorted({str(item) for item in payload if isinstance(item, str)})[:bounded]
 
+    def get_live_canvas(self) -> dict[str, Any]:
+        """Read the current opt-in canvas snapshot from the bundled UI extension."""
+        payload = self._get("/dcc-mcp-sync/live-canvas")
+        if not isinstance(payload, dict) or payload.get("status") not in {"live", "idle"}:
+            raise ComfyUIWorkflowError("ComfyUI live canvas returned an invalid response")
+        _require_json_bound(payload, max_bytes=256 * 1024, label="ComfyUI live canvas")
+        return payload
+
     def get_runtime_status(self) -> dict[str, Any]:
         """Return allowlisted runtime and device diagnostics.
 
