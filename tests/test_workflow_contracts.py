@@ -734,3 +734,308 @@ def test_release_source_capture_rejects_tag_move_after_checkout(tmp_path: Path) 
         capture_output=True,
     )
     assert moved.returncode != 0, "moved release tag must fail before build"
+
+
+# -- ComfyUI API-format workflow dependency preflight contracts --
+
+
+def _comfy_catalog() -> dict:
+    return {
+        "CheckpointLoaderSimple": {
+            "input": {
+                "required": {
+                    "ckpt_name": [["installed_a.safetensors", "installed_b.safetensors"]],
+                }
+            },
+            "output": ["MODEL", "CLIP", "VAE"],
+        },
+        "LoraLoader": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "clip": ["CLIP"],
+                    "lora_name": [["detail.safetensors", "style.safetensors"]],
+                    "strength_model": ["FLOAT", {"default": 1.0}],
+                    "strength_clip": ["FLOAT", {"default": 1.0}],
+                }
+            },
+            "output": ["MODEL", "CLIP"],
+        },
+        "VAELoader": {
+            "input": {
+                "required": {
+                    "vae_name": [["ae.safetensors", "vae_ft.safetensors"]],
+                }
+            },
+            "output": ["VAE"],
+        },
+        "CLIPTextEncode": {
+            "input": {
+                "required": {
+                    "text": ["STRING"],
+                    "clip": ["CLIP"],
+                }
+            },
+            "output": ["CONDITIONING"],
+        },
+        "LoadImage": {
+            "input": {
+                "required": {
+                    "image": [["root.png"]],
+                }
+            },
+            "output": ["IMAGE", "MASK"],
+        },
+        "KSampler": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "positive": ["CONDITIONING"],
+                    "negative": ["CONDITIONING"],
+                    "latent_image": ["LATENT"],
+                    "seed": ["INT"],
+                    "steps": ["INT"],
+                    "cfg": ["FLOAT"],
+                    "sampler_name": ["COMBO", {"options": ["euler", "dpmpp_2m", "heun", "uni_pc"]}],
+                    "scheduler": [["normal", "karras", "simple"]],
+                    "denoise": ["FLOAT"],
+                }
+            },
+            "output": ["LATENT"],
+        },
+        "EmptyLatentImage": {
+            "input": {
+                "required": {
+                    "width": ["INT"],
+                    "height": ["INT"],
+                    "batch_size": ["INT"],
+                }
+            },
+            "output": ["LATENT"],
+        },
+        "DynamicModeNode": {
+            "input": {
+                "required": {
+                    "mode": [
+                        "COMFY_DYNAMICCOMBO_V3",
+                        {
+                            "options": [
+                                {"key": "fast", "inputs": {}},
+                                {"key": "accurate", "inputs": {"required": {"steps": ["INT"]}}},
+                            ]
+                        },
+                    ]
+                }
+            },
+            "output": ["IMAGE"],
+        },
+        "VAEDecode": {
+            "input": {
+                "required": {
+                    "samples": ["LATENT"],
+                    "vae": ["VAE"],
+                }
+            },
+            "output": ["IMAGE"],
+        },
+        "SaveImage": {
+            "input": {
+                "required": {
+                    "images": ["IMAGE"],
+                    "filename_prefix": ["STRING"],
+                }
+            },
+            "output": [],
+        },
+    }
+
+
+def test_audit_workflow_dependencies_ready_and_load_image_subfolder(monkeypatch) -> None:
+    import httpx
+
+    from dcc_mcp_comfyui.bridge import ComfyUIBridge
+
+    catalog = _comfy_catalog()
+    requested_paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requested_paths.append(request.url.path)
+        assert request.url.path == "/object_info"
+        return httpx.Response(200, json=catalog)
+
+    client_cls = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_cls(transport=httpx.MockTransport(respond), **kw))
+
+    workflow = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "installed_a.safetensors"}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "castle", "clip": ["1", 1]}},
+        "3": {"class_type": "EmptyLatentImage", "inputs": {"width": 512, "height": 512, "batch_size": 1}},
+        "4": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["1", 0],
+                "positive": ["2", 0],
+                "negative": ["2", 0],
+                "latent_image": ["3", 0],
+                "seed": 1,
+                "steps": 20,
+                "cfg": 7.0,
+                "sampler_name": "euler",
+                "scheduler": "normal",
+                "denoise": 1.0,
+            },
+        },
+        "5": {"class_type": "VAEDecode", "inputs": {"samples": ["4", 0], "vae": ["1", 2]}},
+        "6": {"class_type": "SaveImage", "inputs": {"images": ["5", 0], "filename_prefix": "out"}},
+        "7": {"class_type": "LoadImage", "inputs": {"image": "uploads/sub/ref.png"}},
+        "8": {"class_type": "DynamicModeNode", "inputs": {"mode": "fast"}},
+    }
+
+    report = ComfyUIBridge().audit_workflow_dependencies(workflow)
+
+    assert report == {
+        "ready": True,
+        "node_count": 8,
+        "errors": [],
+        "missing_nodes": [],
+        "missing_models": [],
+        "invalid_enum_values": [],
+        "incompatible_links": [],
+        "missing_required_inputs": [],
+    }
+    assert requested_paths == ["/object_info"]
+
+
+def test_audit_workflow_dependencies_classifies_missing_models_nodes_enums_and_links(monkeypatch) -> None:
+    import httpx
+
+    from dcc_mcp_comfyui.bridge import ComfyUIBridge
+
+    catalog = _comfy_catalog()
+    models_by_folder = {
+        "checkpoints": ["ckpt_c.safetensors", "ckpt_a.safetensors", "ckpt_b.safetensors", "ckpt_d.safetensors"],
+        "loras": ["detail.safetensors", "style.safetensors", "extra.safetensors"],
+        "vae": ["ae.safetensors", "vae_ft.safetensors"],
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/object_info":
+            return httpx.Response(200, json=catalog)
+        if request.url.path == "/models":
+            return httpx.Response(200, json=list(models_by_folder))
+        if request.url.path.startswith("/models/"):
+            folder = request.url.path.split("/", 2)[2]
+            return httpx.Response(200, json=models_by_folder.get(folder, []))
+        return httpx.Response(404)
+
+    client_cls = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_cls(transport=httpx.MockTransport(respond), **kw))
+
+    workflow = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "missing_ckpt.safetensors"}},
+        "2": {
+            "class_type": "LoraLoader",
+            "inputs": {
+                "model": ["1", 0],
+                "clip": ["1", 1],
+                "lora_name": "missing_lora.safetensors",
+                "strength_model": 1.0,
+                "strength_clip": 1.0,
+            },
+        },
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "missing_vae.safetensors"}},
+        "4": {"class_type": "CustomMissingNode", "inputs": {}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "test", "clip": ["1", 2]}},
+        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["1", 9], "vae": ["3", 0]}},
+        "7": {"class_type": "SaveImage", "inputs": {"images": ["99", 0]}},
+        "8": {"class_type": "DynamicModeNode", "inputs": {"mode": "unknown_mode"}},
+    }
+
+    report = ComfyUIBridge().audit_workflow_dependencies(workflow, max_candidates_per_missing=2)
+
+    assert report["ready"] is False
+    assert report["errors"] == []
+    assert report["missing_nodes"] == [{"node_id": "4", "class_type": "CustomMissingNode"}]
+
+    missing_by_input = {item["input_name"]: item for item in report["missing_models"]}
+    assert set(missing_by_input) == {"ckpt_name", "lora_name", "vae_name"}
+    assert missing_by_input["ckpt_name"]["model_folder"] == "checkpoints"
+    assert missing_by_input["ckpt_name"]["available_count"] == 6
+    assert len(missing_by_input["ckpt_name"]["sample_candidates"]) == 2
+    assert missing_by_input["lora_name"]["model_folder"] == "loras"
+    assert missing_by_input["lora_name"]["available_count"] == 3
+    assert len(missing_by_input["lora_name"]["sample_candidates"]) == 2
+    assert missing_by_input["vae_name"]["model_folder"] == "vae"
+    assert missing_by_input["vae_name"]["available_count"] == 2
+
+    assert report["invalid_enum_values"] == [
+        {
+            "node_id": "8",
+            "class_type": "DynamicModeNode",
+            "input_name": "mode",
+            "requested_value": "unknown_mode",
+            "allowed_count": 2,
+            "sample_allowed": ["fast", "accurate"],
+        }
+    ]
+    assert report["missing_required_inputs"] == [
+        {"node_id": "7", "class_type": "SaveImage", "input_name": "filename_prefix"}
+    ]
+
+    link_issues = {(item["node_id"], item["input_name"]): item for item in report["incompatible_links"]}
+    assert link_issues[("5", "clip")]["actual_type"] == "VAE"
+    assert link_issues[("5", "clip")]["expected_type"] == "CLIP"
+    assert link_issues[("6", "samples")]["upstream_slot"] == 9
+    assert link_issues[("6", "samples")]["actual_type"] is None
+    assert link_issues[("6", "samples")]["expected_type"] == "LATENT"
+    assert link_issues[("7", "images")]["upstream_node_id"] == "99"
+    assert link_issues[("7", "images")]["actual_type"] is None
+    assert link_issues[("7", "images")]["expected_type"] == "IMAGE"
+
+
+def test_audit_workflow_dependencies_fails_closed_for_ui_and_oversized_workflows(monkeypatch) -> None:
+    from dcc_mcp_comfyui.bridge import MAX_WORKFLOW_NODES, ComfyUIBridge
+
+    bridge = ComfyUIBridge()
+    called = False
+
+    def fail_if_called():
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(bridge, "get_object_info", fail_if_called)
+
+    ui_report = bridge.audit_workflow_dependencies({"nodes": [{"id": 1, "type": "SaveImage"}]})
+    assert ui_report["ready"] is False
+    assert ui_report["errors"]
+    assert not called
+
+    oversized = {str(i): {"class_type": "SaveImage", "inputs": {}} for i in range(MAX_WORKFLOW_NODES + 1)}
+    size_report = bridge.audit_workflow_dependencies(oversized)
+    assert size_report["ready"] is False
+    assert size_report["node_count"] == MAX_WORKFLOW_NODES + 1
+    assert size_report["errors"]
+    assert not called
+
+
+def test_audit_workflow_dependencies_skill_schema_declares_read_only_tool() -> None:
+    tools_yaml = ROOT / "src" / "dcc_mcp_comfyui" / "skills" / "comfyui-workflow" / "tools.yaml"
+    data = yaml.safe_load(tools_yaml.read_text(encoding="utf-8"))
+    by_name = {tool["name"]: tool for tool in data["tools"]}
+    tool = by_name["audit_workflow_dependencies"]
+    assert tool["source_file"] == "scripts/audit_workflow_dependencies.py"
+    assert tool["annotations"]["read_only_hint"] is True
+    assert tool["annotations"]["destructive_hint"] is False
+    assert tool["annotations"]["idempotent_hint"] is True
+    assert tool["input_schema"]["properties"]["max_candidates_per_missing"]["maximum"] == 20
+    assert set(tool["output_schema"]["properties"]["context"]["required"]) == {
+        "ready",
+        "node_count",
+        "errors",
+        "missing_nodes",
+        "missing_models",
+        "invalid_enum_values",
+        "incompatible_links",
+        "missing_required_inputs",
+    }

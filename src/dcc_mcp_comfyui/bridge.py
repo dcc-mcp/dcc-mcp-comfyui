@@ -26,6 +26,21 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from dcc_mcp_comfyui._contracts import (
+    DEFAULT_MAX_CANDIDATES,
+    MAX_CANDIDATES_PER_MISSING,
+    MAX_WORKFLOW_BYTES,
+    MAX_WORKFLOW_NODES,
+    bounded_candidates,
+    check_link,
+    check_workflow_shape,
+    extract_choices,
+    is_load_image_input,
+    is_model_input_name,
+    is_workflow_link,
+    resolve_model_folder,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8188"
@@ -35,8 +50,6 @@ DEFAULT_MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_CATALOG_ITEMS = 10_000
 MAX_FEATURE_BYTES = 1 * 1024 * 1024
 MAX_NODE_CONTRACT_BYTES = 2 * 1024 * 1024
-MAX_WORKFLOW_BYTES = 16 * 1024 * 1024
-MAX_WORKFLOW_NODES = 4_096
 MAX_HTTP_JSON_BYTES = 64 * 1024 * 1024
 MAX_STATUS_OUTPUT_NODES = 2_048
 MAX_STATUS_ITEMS_PER_KIND = 2_048
@@ -389,6 +402,24 @@ class ComfyUIBridge:
 
     # -- workflow validation --
 
+    def _fetch_workflow_catalog(self, workflow: Any) -> tuple[dict[str, Any] | None, list[str], int]:
+        """Validate workflow shape and fetch one live ``/object_info`` snapshot."""
+        shape_errors, node_count = check_workflow_shape(
+            workflow,
+            max_nodes=MAX_WORKFLOW_NODES,
+            max_bytes=MAX_WORKFLOW_BYTES,
+        )
+        if shape_errors:
+            return None, shape_errors, node_count
+
+        try:
+            object_info = self.get_object_info()
+        except Exception as exc:
+            return None, [f"Could not fetch node contracts from ComfyUI: {type(exc).__name__}"], node_count
+        if not isinstance(object_info, dict):
+            return None, ["ComfyUI /object_info returned an invalid node catalog"], node_count
+        return object_info, [], node_count
+
     def validate_workflow(self, workflow: dict[str, Any]) -> dict[str, Any]:
         """Validate a ComfyUI workflow JSON structure.
 
@@ -398,39 +429,10 @@ class ComfyUIBridge:
         - ``warnings`` (list[str])
         - ``node_count`` (int)
         """
-        errors: list[str] = []
         warnings: list[str] = []
-
-        if not isinstance(workflow, dict):
-            return {"valid": False, "errors": ["Workflow must be a JSON object"], "warnings": [], "node_count": 0}
-
-        if not workflow:
-            errors.append("Workflow must contain at least one API-format prompt node")
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": 0}
-
-        if "nodes" in workflow:
-            errors.append("UI workflow format is not executable; export the workflow in API format")
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": 0}
-
-        if len(workflow) > MAX_WORKFLOW_NODES:
-            errors.append(f"Workflow exceeds the {MAX_WORKFLOW_NODES}-node limit")
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": len(workflow)}
-
-        try:
-            _require_json_bound(workflow, max_bytes=MAX_WORKFLOW_BYTES, label="Workflow")
-        except ComfyUIWorkflowError as exc:
-            errors.append(str(exc))
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": len(workflow)}
-
-        # Get the live node contracts for class and required-input validation.
-        try:
-            object_info = self.get_object_info()
-        except Exception as exc:
-            errors.append(f"Could not fetch node contracts from ComfyUI: {type(exc).__name__}")
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": len(workflow)}
-        if not isinstance(object_info, dict):
-            errors.append("ComfyUI /object_info returned an invalid node catalog")
-            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": len(workflow)}
+        object_info, errors, node_count = self._fetch_workflow_catalog(workflow)
+        if object_info is None:
+            return {"valid": False, "errors": errors, "warnings": warnings, "node_count": node_count}
 
         # Validate each node
         node_ids = {str(node_id) for node_id in workflow}
@@ -470,13 +472,7 @@ class ComfyUIBridge:
             inputs = node.get("inputs", {})
             if isinstance(inputs, dict):
                 for input_name, input_value in inputs.items():
-                    if (
-                        isinstance(input_value, list)
-                        and len(input_value) == 2
-                        and isinstance(input_value[0], (str, int))
-                        and isinstance(input_value[1], int)
-                        and not isinstance(input_value[1], bool)
-                    ):
+                    if is_workflow_link(input_value):
                         ref_node_id = str(input_value[0])
                         if ref_node_id not in node_ids:
                             errors.append(
@@ -489,7 +485,222 @@ class ComfyUIBridge:
             "valid": len(errors) == 0,
             "errors": errors,
             "warnings": warnings,
-            "node_count": len(workflow),
+            "node_count": node_count,
+        }
+
+    def audit_workflow_dependencies(
+        self,
+        workflow: dict[str, Any],
+        max_candidates_per_missing: int = DEFAULT_MAX_CANDIDATES,
+    ) -> dict[str, Any]:
+        """Run a read-only dependency and contract preflight audit on an API workflow.
+
+        Checks missing custom nodes, missing model files (with bounded local
+        candidates from ``/object_info`` and ``/models/{folder}`` when needed),
+        invalid enum/combo values, incompatible ``[node_id, slot]`` links, and
+        missing required inputs. Never mutates ComfyUI or downloads files.
+        """
+        if (
+            type(max_candidates_per_missing) is not int
+            or max_candidates_per_missing < 1
+            or max_candidates_per_missing > MAX_CANDIDATES_PER_MISSING
+        ):
+            raise ComfyUIWorkflowError(
+                f"max_candidates_per_missing must be an integer between 1 and {MAX_CANDIDATES_PER_MISSING}"
+            )
+
+        missing_nodes: list[dict[str, Any]] = []
+        missing_models: list[dict[str, Any]] = []
+        invalid_enum_values: list[dict[str, Any]] = []
+        incompatible_links: list[dict[str, Any]] = []
+        missing_required_inputs: list[dict[str, Any]] = []
+
+        object_info, errors, node_count = self._fetch_workflow_catalog(workflow)
+        if object_info is None:
+            return {
+                "ready": False,
+                "node_count": node_count,
+                "errors": errors,
+                "missing_nodes": missing_nodes,
+                "missing_models": missing_models,
+                "invalid_enum_values": invalid_enum_values,
+                "incompatible_links": incompatible_links,
+                "missing_required_inputs": missing_required_inputs,
+            }
+
+        folders_loaded = False
+        available_folders: list[str] | None = None
+        folder_models_cache: dict[str, list[str] | None] = {}
+
+        def _get_folders() -> list[str] | None:
+            nonlocal folders_loaded, available_folders
+            if not folders_loaded:
+                folders_loaded = True
+                try:
+                    fetched = self.list_model_folders()
+                    available_folders = fetched if isinstance(fetched, list) else None
+                except (ComfyUIWorkflowError, ComfyUINotAvailableError, OSError):
+                    available_folders = None
+            return available_folders
+
+        def _get_folder_models(folder: str | None) -> list[str] | None:
+            if not folder:
+                return None
+            if folder not in folder_models_cache:
+                try:
+                    fetched = self.list_models(folder, limit=MAX_CATALOG_ITEMS)
+                    folder_models_cache[folder] = fetched if isinstance(fetched, list) else None
+                except (ComfyUIWorkflowError, ComfyUINotAvailableError, OSError):
+                    folder_models_cache[folder] = None
+            return folder_models_cache[folder]
+
+        for raw_node_id, node in workflow.items():
+            node_id = str(raw_node_id)
+            if not isinstance(node, dict):
+                errors.append(f"Node {node_id} is not an object")
+                continue
+
+            class_type = node.get("class_type")
+            if not isinstance(class_type, str) or not class_type.strip() or len(class_type) > 256:
+                errors.append(f"Node {node_id} has no bounded string 'class_type'")
+                continue
+
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                errors.append(f"Node {node_id} has no valid 'inputs' object")
+                continue
+
+            node_info = object_info.get(class_type)
+            if not isinstance(node_info, dict):
+                missing_nodes.append({"node_id": node_id, "class_type": class_type})
+                continue
+
+            input_contract = node_info.get("input", {})
+            if not isinstance(input_contract, dict):
+                continue
+            required_inputs = input_contract.get("required", {})
+            optional_inputs = input_contract.get("optional", {})
+            if not isinstance(required_inputs, dict):
+                required_inputs = {}
+            if not isinstance(optional_inputs, dict):
+                optional_inputs = {}
+
+            for input_name in required_inputs:
+                if input_name not in inputs:
+                    missing_required_inputs.append(
+                        {"node_id": node_id, "class_type": class_type, "input_name": input_name}
+                    )
+
+            specs = {**required_inputs, **optional_inputs}
+            for input_name, input_value in inputs.items():
+                spec = specs.get(input_name)
+                if not isinstance(spec, (list, tuple)) or not spec:
+                    continue
+
+                if is_workflow_link(input_value):
+                    link_issue = check_link(
+                        workflow,
+                        object_info,
+                        input_value,
+                        spec[0],
+                        allow_missing_upstream_class=True,
+                    )
+                    if link_issue is not None:
+                        incompatible_links.append(
+                            {
+                                "node_id": node_id,
+                                "class_type": class_type,
+                                "input_name": input_name,
+                                "upstream_node_id": link_issue["upstream_node_id"],
+                                "upstream_slot": link_issue["upstream_slot"],
+                                "actual_type": link_issue["actual_type"],
+                                "expected_type": link_issue["expected_type"],
+                            }
+                        )
+                    continue
+
+                if is_load_image_input(class_type, input_name):
+                    # Uploaded images in subfolders may be omitted from ComfyUI's widget list.
+                    continue
+
+                choices = extract_choices(spec)
+                is_model = is_model_input_name(class_type, input_name)
+
+                if isinstance(choices, list):
+                    if input_value not in choices:
+                        if is_model:
+                            model_folder = resolve_model_folder(
+                                class_type,
+                                input_name,
+                                available_folders=_get_folders(),
+                            )
+                            folder_models = _get_folder_models(model_folder) or []
+                            merged = sorted({*(str(c) for c in choices), *(str(m) for m in folder_models)})
+                            available_count, sample_candidates = bounded_candidates(merged, max_candidates_per_missing)
+                            missing_models.append(
+                                {
+                                    "node_id": node_id,
+                                    "class_type": class_type,
+                                    "input_name": input_name,
+                                    "requested_value": input_value,
+                                    "model_folder": model_folder,
+                                    "available_count": available_count,
+                                    "sample_candidates": sample_candidates,
+                                }
+                            )
+                        else:
+                            allowed_count, sample_allowed = bounded_candidates(choices, max_candidates_per_missing)
+                            invalid_enum_values.append(
+                                {
+                                    "node_id": node_id,
+                                    "class_type": class_type,
+                                    "input_name": input_name,
+                                    "requested_value": input_value,
+                                    "allowed_count": allowed_count,
+                                    "sample_allowed": sample_allowed,
+                                }
+                            )
+                elif is_model and isinstance(input_value, str):
+                    model_folder = resolve_model_folder(
+                        class_type,
+                        input_name,
+                        available_folders=_get_folders(),
+                    )
+                    folder_models = _get_folder_models(model_folder)
+                    if folder_models and input_value not in folder_models:
+                        available_count, sample_candidates = bounded_candidates(
+                            sorted(str(m) for m in folder_models),
+                            max_candidates_per_missing,
+                        )
+                        missing_models.append(
+                            {
+                                "node_id": node_id,
+                                "class_type": class_type,
+                                "input_name": input_name,
+                                "requested_value": input_value,
+                                "model_folder": model_folder,
+                                "available_count": available_count,
+                                "sample_candidates": sample_candidates,
+                            }
+                        )
+
+        ready = not (
+            errors
+            or missing_nodes
+            or missing_models
+            or invalid_enum_values
+            or incompatible_links
+            or missing_required_inputs
+        )
+        return {
+            "ready": ready,
+            "node_count": node_count,
+            "errors": errors,
+            "missing_nodes": missing_nodes,
+            "missing_models": missing_models,
+            "invalid_enum_values": invalid_enum_values,
+            "incompatible_links": incompatible_links,
+            "missing_required_inputs": missing_required_inputs,
         }
 
     # -- workflow submission --
