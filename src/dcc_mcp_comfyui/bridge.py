@@ -539,7 +539,7 @@ class ComfyUIBridge:
                 try:
                     fetched = self.list_model_folders()
                     available_folders = fetched if isinstance(fetched, list) else None
-                except (ComfyUIWorkflowError, ComfyUINotAvailableError, OSError):
+                except (ComfyUIWorkflowError, ComfyUINotAvailableError, httpx.HTTPError, OSError):
                     available_folders = None
             return available_folders
 
@@ -550,7 +550,7 @@ class ComfyUIBridge:
                 try:
                     fetched = self.list_models(folder, limit=MAX_CATALOG_ITEMS)
                     folder_models_cache[folder] = fetched if isinstance(fetched, list) else None
-                except (ComfyUIWorkflowError, ComfyUINotAvailableError, OSError):
+                except (ComfyUIWorkflowError, ComfyUINotAvailableError, httpx.HTTPError, OSError):
                     folder_models_cache[folder] = None
             return folder_models_cache[folder]
 
@@ -660,6 +660,22 @@ class ComfyUIBridge:
                                     "sample_allowed": sample_allowed,
                                 }
                             )
+                    elif spec[0] == "COMFY_DYNAMICCOMBO_V3":
+                        selected = next(
+                            (option for option in spec[1]["options"] if option["key"] == input_value),
+                            None,
+                        )
+                        dyn_required = (
+                            selected.get("inputs", {}).get("required", {})
+                            if isinstance(selected, dict) and isinstance(selected.get("inputs"), dict)
+                            else {}
+                        )
+                        if isinstance(dyn_required, dict):
+                            for child_name in dyn_required:
+                                if child_name not in inputs and f"{input_name}.{child_name}" not in inputs:
+                                    missing_required_inputs.append(
+                                        {"node_id": node_id, "class_type": class_type, "input_name": child_name}
+                                    )
                 elif is_model and isinstance(input_value, str):
                     model_folder = resolve_model_folder(
                         class_type,
@@ -667,7 +683,7 @@ class ComfyUIBridge:
                         available_folders=_get_folders(),
                     )
                     folder_models = _get_folder_models(model_folder)
-                    if folder_models and input_value not in folder_models:
+                    if folder_models is not None and input_value not in folder_models:
                         available_count, sample_candidates = bounded_candidates(
                             sorted(str(m) for m in folder_models),
                             max_candidates_per_missing,

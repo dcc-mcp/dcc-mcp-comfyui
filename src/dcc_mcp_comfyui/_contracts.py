@@ -142,7 +142,9 @@ def resolve_model_folder(
     explicit_directory: str | None = None,
 ) -> str | None:
     """Infer the ComfyUI ``/models/{folder}`` directory for a model input."""
-    candidate = explicit_directory or _NODE_MODEL_FOLDERS.get((class_type, input_name)) or _MODEL_INPUT_FOLDERS.get(input_name)
+    candidate = (
+        explicit_directory or _NODE_MODEL_FOLDERS.get((class_type, input_name)) or _MODEL_INPUT_FOLDERS.get(input_name)
+    )
     if candidate is None and input_name == "model_name":
         lowered = class_type.casefold()
         for hint, folder in _CLASS_NAME_HINTS:
@@ -167,6 +169,8 @@ def is_link_type_compatible(actual_type: Any, expected_type: Any) -> bool:
         return True
     if expected_type == "*" or actual_type == "*":
         return True
+    if not isinstance(actual_type, str):
+        return False
     accepted = {token.strip() for token in expected_type.split(",") if token.strip()}
     return actual_type in accepted
 
@@ -240,7 +244,14 @@ def check_link(
 def bounded_candidates(items: Sequence[Any], limit: int) -> tuple[int, list[Any]]:
     """Deduplicate items preserving order and return ``(total_count, sample)``."""
     seen: list[Any] = []
+    seen_hashable: set[Any] = set()
     for item in items:
-        if item not in seen:
-            seen.append(item)
+        try:
+            if item in seen_hashable:
+                continue
+            seen_hashable.add(item)
+        except TypeError:
+            if item in seen:
+                continue
+        seen.append(item)
     return len(seen), seen[:limit]

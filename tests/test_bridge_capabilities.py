@@ -291,7 +291,9 @@ def test_upload_subfolder_refuses_traversal(tmp_path: Path, subfolder: str):
 def test_audit_workflow_dependencies_bounds_and_offline_models_fallback(monkeypatch):
     bridge = ComfyUIBridge()
     with pytest.raises(ComfyUIWorkflowError, match="max_candidates_per_missing"):
-        bridge.audit_workflow_dependencies({"1": {"class_type": "SaveImage", "inputs": {}}}, max_candidates_per_missing=0)
+        bridge.audit_workflow_dependencies(
+            {"1": {"class_type": "SaveImage", "inputs": {}}}, max_candidates_per_missing=0
+        )
     with pytest.raises(ComfyUIWorkflowError, match="max_candidates_per_missing"):
         bridge.audit_workflow_dependencies(
             {"1": {"class_type": "SaveImage", "inputs": {}}}, max_candidates_per_missing=21
@@ -447,3 +449,98 @@ def test_audit_workflow_dependencies_script_entrypoint(monkeypatch):
         {"1": {"class_type": "Missing", "inputs": {}}},
         max_candidates_per_missing=3,
     )
+
+
+def test_audit_workflow_dependencies_flags_empty_model_folder_for_non_combo_spec(monkeypatch):
+    bridge = ComfyUIBridge()
+    monkeypatch.setattr(
+        bridge,
+        "get_object_info",
+        lambda: {"UNETLoader": {"input": {"required": {"unet_name": ["STRING"]}}, "output": ["MODEL"]}},
+    )
+    monkeypatch.setattr(bridge, "list_model_folders", lambda: ["diffusion_models"])
+    monkeypatch.setattr(bridge, "list_models", lambda folder, limit=10000: [])
+
+    report = bridge.audit_workflow_dependencies(
+        {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "missing.safetensors"}}}
+    )
+    assert report["ready"] is False
+    assert report["missing_models"] == [
+        {
+            "node_id": "1",
+            "class_type": "UNETLoader",
+            "input_name": "unet_name",
+            "requested_value": "missing.safetensors",
+            "model_folder": "diffusion_models",
+            "available_count": 0,
+            "sample_candidates": [],
+        }
+    ]
+
+
+def test_audit_workflow_dependencies_handles_httpx_error_and_dynamic_combo_required_inputs(monkeypatch):
+    import httpx
+
+    bridge = ComfyUIBridge()
+    monkeypatch.setattr(
+        bridge,
+        "get_object_info",
+        lambda: {
+            "CheckpointLoaderSimple": {
+                "input": {"required": {"ckpt_name": [["a.safetensors"]]}},
+                "output": ["MODEL", "CLIP", "VAE"],
+            },
+            "DynamicModeNode": {
+                "input": {
+                    "required": {
+                        "mode": [
+                            "COMFY_DYNAMICCOMBO_V3",
+                            {
+                                "options": [
+                                    {"key": "accurate", "inputs": {"required": {"steps": ["INT"]}}},
+                                ]
+                            },
+                        ]
+                    }
+                },
+                "output": ["IMAGE"],
+            },
+            "LegacyOutputNode": {"input": {"required": {}}, "output": [["IMAGE"]]},
+            "ImageConsumer": {"input": {"required": {"image": ["IMAGE"]}}, "output": []},
+        },
+    )
+    monkeypatch.setattr(bridge, "list_model_folders", MagicMock(side_effect=httpx.ReadTimeout("timed out")))
+    monkeypatch.setattr(bridge, "list_models", MagicMock(side_effect=httpx.ReadTimeout("timed out")))
+
+    report = bridge.audit_workflow_dependencies(
+        {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "missing.safetensors"}},
+            "2": {"class_type": "DynamicModeNode", "inputs": {"mode": "accurate"}},
+            "3": {"class_type": "LegacyOutputNode", "inputs": {}},
+            "4": {"class_type": "ImageConsumer", "inputs": {"image": ["3", 0]}},
+        }
+    )
+    assert report["ready"] is False
+    assert report["missing_models"][0]["sample_candidates"] == ["a.safetensors"]
+    assert report["missing_required_inputs"] == [
+        {"node_id": "2", "class_type": "DynamicModeNode", "input_name": "steps"}
+    ]
+    assert report["incompatible_links"] == [
+        {
+            "node_id": "4",
+            "class_type": "ImageConsumer",
+            "input_name": "image",
+            "upstream_node_id": "3",
+            "upstream_slot": 0,
+            "actual_type": "['IMAGE']",
+            "expected_type": "IMAGE",
+        }
+    ]
+
+
+def test_bounded_candidates_deduplicates_preserving_order():
+    from dcc_mcp_comfyui._contracts import bounded_candidates
+
+    total, sample = bounded_candidates(["b", "a", "b", {"k": 1}, {"k": 1}, "c"], 3)
+    assert total == 4
+    assert sample == ["b", "a", {"k": 1}]

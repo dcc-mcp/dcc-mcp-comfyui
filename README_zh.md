@@ -182,12 +182,12 @@ dcc-mcp-comfyui --comfyui-base-url http://127.0.0.1:8188
 
 ## Skills
 
-当前源码打包五个 Skill 和 21 个类型化工具：
+当前源码打包五个 Skill 和 23 个类型化工具：
 
 | Skill | 工具数 | 范围 |
 |---|---:|---|
-| `comfyui-workflow` | 5 | 验证、提交、监控、产物定位和版本化 3D 暂存 |
-| `comfyui-catalog` | 7 | 特性、模型、embedding、节点契约和运行状态 |
+| `comfyui-workflow` | 6 | 依赖预检、验证、提交、监控、产物定位和版本化 3D 暂存 |
+| `comfyui-catalog` | 8 | 特性、模型、embedding、节点契约、运行状态和可选实时画布布局 |
 | `comfyui-queue` | 4 | 脱敏队列、精确取消/历史删除和内存回收 |
 | `comfyui-assets` | 2 | 有界图片上传和 prompt 所属产物下载 |
 | `comfyui-game-assets` | 3 | 离线配方目录、实时依赖预检和单次生成提交 |
