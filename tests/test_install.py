@@ -244,8 +244,10 @@ def test_custom_node_receipt_round_trip_only_uninstalls_owned_files(tmp_path, ca
     )
     install_report = json.loads(capsys.readouterr().out)
 
-    assert install_exit == 50
-    assert install_report["requires_restart"] is True
+    assert install_exit == 40
+    assert install_report["requires_restart"] is False
+    assert install_report["failure_reason"] == "restart_required"
+    assert install_report["next_steps"][0]["id"] == "restart-comfyui-and-verify"
     assert receipt_path.is_file()
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert receipt["dcc_type"] == "comfyui"
@@ -292,7 +294,7 @@ def test_failed_upgrade_commit_restores_receipted_custom_node(tmp_path, capsys, 
         "--receipt-path",
         str(receipt_path),
     ]
-    assert cli.main(["install", *common]) == 50
+    assert cli.main(["install", *common]) == 40
     capsys.readouterr()
     original_receipt = receipt_path.read_bytes()
     original_init = (comfyui_root / "custom_nodes" / "dcc_mcp_sync" / "__init__.py").read_bytes()
@@ -336,7 +338,7 @@ def test_doctor_uses_restart_step_for_receipted_node_not_loaded_by_host(tmp_path
                 str(receipt_path),
             ]
         )
-        == 50
+        == 40
     )
     capsys.readouterr()
     monkeypatch.setattr(httpx, "Client", lambda **_kwargs: _HttpWithoutSyncNode())
@@ -388,7 +390,7 @@ def test_verify_fails_closed_when_receipted_custom_node_was_modified(tmp_path, c
                 str(receipt_path),
             ]
         )
-        == 50
+        == 40
     )
     capsys.readouterr()
     (comfyui_root / "custom_nodes" / "dcc_mcp_sync" / "operator-note.txt").write_text("not receipted", encoding="utf-8")

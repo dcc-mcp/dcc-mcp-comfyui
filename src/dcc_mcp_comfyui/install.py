@@ -32,7 +32,6 @@ try:  # Core #2252 exports these after the shared SOP foundation lands.
         INSTALL_EXIT_INSTALL,
         INSTALL_EXIT_OK,
         INSTALL_EXIT_PREFLIGHT,
-        INSTALL_EXIT_REQUIRES_RESTART,
         INSTALL_EXIT_VERIFY,
     )
 except (ImportError, ModuleNotFoundError):  # Thin compatibility with current Core.
@@ -41,16 +40,14 @@ except (ImportError, ModuleNotFoundError):  # Thin compatibility with current Co
     INSTALL_EXIT_ACQUIRE = 20
     INSTALL_EXIT_INSTALL = 30
     INSTALL_EXIT_VERIFY = 40
-    INSTALL_EXIT_REQUIRES_RESTART = 50
 
 EXIT_OK = INSTALL_EXIT_OK
 EXIT_PREFLIGHT = INSTALL_EXIT_PREFLIGHT
 EXIT_ACQUIRE = INSTALL_EXIT_ACQUIRE
 EXIT_INSTALL = INSTALL_EXIT_INSTALL
 EXIT_VERIFY = INSTALL_EXIT_VERIFY
-EXIT_REQUIRES_RESTART = INSTALL_EXIT_REQUIRES_RESTART
 
-SCHEMA_VERSION = 1
+MIN_PYTHON_VERSION = "3.10"
 DCC_TYPE = "comfyui"
 MIN_CORE_VERSION = "0.22.2"
 MIN_COMFYUI_VERSION = "0.32.0"
@@ -79,13 +76,31 @@ class LifecycleError(RuntimeError):
 
 
 def load_install_sop_schema() -> dict[str, Any]:
-    """Load Core's schema when available, otherwise the packaged compatible copy."""
+    """Load Core's schema when available, otherwise the packaged frozen v1 copy."""
     try:
         from dcc_mcp_core.deployment import load_install_sop_schema as load_shared
     except (ImportError, ModuleNotFoundError):
         path = Path(__file__).resolve().parent / "schemas" / "adapter-install-sop-v1.schema.json"
         return json.loads(path.read_text(encoding="utf-8"))
     return load_shared()
+
+
+def install_sop_report_schema_version() -> int:
+    """Return the schema_version value pinned by the active Install SOP schema."""
+    try:
+        from dcc_mcp_core.deployment import install_sop_report_schema_version as from_core
+    except (ImportError, ModuleNotFoundError):
+        return int(load_install_sop_schema()["properties"]["schema_version"]["const"])
+    return from_core()
+
+
+def validate_install_sop_report(report: dict[str, Any]) -> None:
+    """Validate an emitted report against Core's canonical Install SOP contract."""
+    try:
+        from dcc_mcp_core.deployment import validate_install_sop_report as validate_shared
+    except (ImportError, ModuleNotFoundError):
+        return
+    validate_shared(report)
 
 
 def _distribution_version(name: str) -> str:
@@ -102,13 +117,14 @@ def _receipt_path(value: Optional[Path]) -> Path:
 
 def _base_report(command: str, receipt_path: Path) -> dict[str, Any]:
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": install_sop_report_schema_version(),
         "status": "running",
         "dcc_type": DCC_TYPE,
         "command": command,
         "adapter_version": __version__,
         "core_version": _distribution_version("dcc-mcp-core"),
         "min_core_version": MIN_CORE_VERSION,
+        "min_python_version": MIN_PYTHON_VERSION,
         "min_comfyui_version": MIN_COMFYUI_VERSION,
         "steps": [],
         "next_steps": [],
@@ -205,6 +221,7 @@ def _restart_verify_next_step(args: argparse.Namespace) -> dict[str, Any]:
 
 def _emit(args: argparse.Namespace, report: dict[str, Any], exit_code: int) -> int:
     report["exit_code"] = exit_code
+    validate_install_sop_report(report)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -314,6 +331,14 @@ def _probe_python(python: Path) -> dict[str, Any]:
             "preflight",
             "core_version_unsupported",
             f"dcc-mcp-core {MIN_CORE_VERSION}+ is required; target has {result.get('core_version')}.",
+        )
+    python_version = str(result.get("python_version", ""))
+    if python_version and not _version_at_least(python_version, MIN_PYTHON_VERSION):
+        raise LifecycleError(
+            EXIT_PREFLIGHT,
+            "preflight",
+            "python_version_unsupported",
+            f"Python {MIN_PYTHON_VERSION}+ is required; target has {python_version}.",
         )
     return result
 
@@ -556,10 +581,6 @@ def _replace_path(source: Path, destination: Path) -> None:
     os.replace(source, destination)
 
 
-def _is_windows_lock(exc: OSError) -> bool:
-    return os.name == "nt" and (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in {5, 32, 33})
-
-
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -647,11 +668,10 @@ def _install_transaction(
                 "Install commit failed and the previous state could not be fully restored.",
                 details={"commit_error": str(exc), "rollback_errors": rollback_errors},
             ) from exc
-        code = EXIT_REQUIRES_RESTART if _is_windows_lock(exc) else EXIT_INSTALL
         raise LifecycleError(
-            code,
+            EXIT_INSTALL,
             "install",
-            "windows_file_lock" if code == EXIT_REQUIRES_RESTART else "commit_failed",
+            "commit_failed",
             f"Install commit failed; the previous state was restored: {exc}",
         ) from exc
     cleanup: list[dict[str, str]] = []
@@ -667,7 +687,7 @@ def _install_transaction(
             cleanup.append(
                 {
                     "path": str(path),
-                    "reason": "windows_file_lock" if _is_windows_lock(exc) else "cleanup_failed",
+                    "reason": "cleanup_failed",
                     "message": str(exc),
                 }
             )
@@ -715,6 +735,13 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
             "The adapter never guesses or creates operator-owned roots during doctor.",
             command,
         )
+    if reason == "endpoint_unreachable":
+        return _next_step(
+            "start-comfyui",
+            "Start the intended ComfyUI instance at the reported HTTP origin.",
+            "Doctor cannot reach /system_stats; an unreachable endpoint is not proof that ComfyUI is absent.",
+            _command_for(args, command),
+        )
     if reason == "base_url_invalid":
         command = _without_option(command, "--comfyui-base-url")
         command.extend(["--comfyui-base-url", "<COMFYUI_HTTP_ORIGIN>"])
@@ -730,6 +757,7 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
         "python_probe_invalid",
         "target_import_failed",
         "core_version_unsupported",
+        "python_version_unsupported",
     }:
         python = str(args.python or sys.executable)
         return _next_step(
@@ -744,6 +772,8 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
                 "--upgrade",
                 "dcc-mcp-comfyui",
                 f"dcc-mcp-core>={MIN_CORE_VERSION},<1",
+                "--python-version",
+                f">={MIN_PYTHON_VERSION}",
             ],
         )
     return _next_step(
@@ -832,39 +862,35 @@ def _run_install(args: argparse.Namespace, *, upgrade: bool) -> int:
         report["steps"][2]["status"] = "ok"
         report["target_path"] = str(installed)
         if cleanup:
-            locked = any(item["reason"] == "windows_file_lock" for item in cleanup)
             _set_failure(
                 report,
                 stage="install",
-                reason="windows_file_lock" if locked else "previous_state_cleanup_failed",
+                reason="previous_state_cleanup_failed",
                 message="The new custom node is committed, but generated backup cleanup failed.",
-                status="requires_restart" if locked else "partial",
+                status="partial",
                 details={"pending_cleanup": cleanup},
             )
-            report["requires_restart"] = locked
-            return _emit(args, report, EXIT_REQUIRES_RESTART if locked else EXIT_INSTALL)
+            report["next_steps"] = [_restart_verify_next_step(args)]
+            return _emit(args, report, EXIT_INSTALL)
         report["steps"][3]["status"] = "required"
         _set_failure(
             report,
             stage="readiness",
             reason="restart_required",
             message="The custom node is installed; restart ComfyUI before typed verification.",
-            status="requires_restart",
+            status="partial",
         )
-        report["requires_restart"] = True
         report["next_steps"] = [_restart_verify_next_step(args)]
-        return _emit(args, report, EXIT_REQUIRES_RESTART)
+        return _emit(args, report, EXIT_VERIFY)
     except LifecycleError as exc:
-        status = "requires_restart" if exc.exit_code == EXIT_REQUIRES_RESTART else "failed"
         _set_failure(
             report,
             stage=exc.stage,
             reason=exc.reason,
             message=str(exc),
-            status=status,
+            status="failed",
             details=exc.details,
         )
-        report["requires_restart"] = exc.exit_code == EXIT_REQUIRES_RESTART
         return _emit(args, report, exc.exit_code)
 
 
@@ -991,11 +1017,10 @@ def _run_uninstall(args: argparse.Namespace) -> int:
                     "Uninstall failed and the receipted state could not be restored.",
                     details={"error": str(exc), "rollback_errors": rollback_errors},
                 ) from exc
-            code = EXIT_REQUIRES_RESTART if _is_windows_lock(exc) else EXIT_INSTALL
             raise LifecycleError(
-                code,
+                EXIT_INSTALL,
                 "uninstall",
-                "windows_file_lock" if code == EXIT_REQUIRES_RESTART else "uninstall_failed",
+                "uninstall_failed",
                 f"Uninstall failed; the receipted state was restored: {exc}",
             ) from exc
         cleanup: list[dict[str, str]] = []
@@ -1022,16 +1047,14 @@ def _run_uninstall(args: argparse.Namespace) -> int:
         report.update({"status": "ok", "install_state": "fresh"})
         return _emit(args, report, EXIT_OK)
     except LifecycleError as exc:
-        status = "requires_restart" if exc.exit_code == EXIT_REQUIRES_RESTART else "failed"
         _set_failure(
             report,
             stage=exc.stage,
             reason=exc.reason,
             message=str(exc),
-            status=status,
+            status="failed",
             details=exc.details,
         )
-        report["requires_restart"] = exc.exit_code == EXIT_REQUIRES_RESTART
         return _emit(args, report, exc.exit_code)
 
 
@@ -1053,6 +1076,15 @@ def _run_doctor(args: argparse.Namespace, command: str) -> int:
                 "runtime": {
                     "python_executable": python_probe["python"],
                     "python_version": python_probe.get("python_version", "unknown"),
+                    "min_python_version": MIN_PYTHON_VERSION,
+                    "core_version": python_probe["core_version"],
+                    "min_core_version": MIN_CORE_VERSION,
+                    "comfyui_version": None,
+                    "min_comfyui_version": MIN_COMFYUI_VERSION,
+                    "host_root": str(root) if root else None,
+                    "host_root_source": "argument"
+                    if args.dcc_path
+                    else ("receipt" if receipt and receipt.get("comfyui_root") else "environment"),
                 },
                 "endpoint": {"base_url": base_url, "source": base_url_source},
                 "config": sync_config,
@@ -1101,6 +1133,7 @@ def _run_doctor(args: argparse.Namespace, command: str) -> int:
             )
         )
         report["connectivity"] = connectivity
+        report["runtime"]["comfyui_version"] = connectivity.get("comfyui_version")
         report["capabilities"] = {
             key: connectivity[key]
             for key in (

@@ -50,6 +50,9 @@ jobs:
         run: python -m pytest
       - name: Test live canvas publisher
         run: node --test tests/js/live_canvas.test.cjs
+      - name: Smoke test doctor JSON contract and exit codes
+        shell: bash
+        run: python scripts/ci/doctor_smoke.py
 
   lint-and-build:
     name: Lint, package, and validate Skills
@@ -135,7 +138,7 @@ jobs:
           dcc-mcp-comfyui install --yes "${common[@]}" > .ci/install.json
           install_exit=$?
           set -e
-          test "$install_exit" -eq 50
+          test "$install_exit" -eq 40
           dcc-mcp-comfyui status --json --receipt-path "$receipt" > .ci/status.json
           dcc-mcp-comfyui uninstall --yes --json --receipt-path "$receipt" > .ci/uninstall.json
           test ! -e .ci/ComfyUI/custom_nodes/dcc_mcp_sync
@@ -145,7 +148,7 @@ jobs:
           dcc-mcp-comfyui install --yes "${common[@]}" > .ci/final-install.json
           install_exit=$?
           set -e
-          test "$install_exit" -eq 50
+          test "$install_exit" -eq 40
           python -c "import json; reports = [json.load(open(path, encoding='utf-8')) for path in ('.ci/install-plan.json', '.ci/install.json', '.ci/status.json', '.ci/uninstall.json', '.ci/final-install.json')]; assert all(report['schema_version'] == 1 for report in reports); assert reports[2]['install_state'] == 'installed'; assert reports[3]['install_state'] == 'fresh'"
       - name: Start ComfyUI and verify 3D asset sync
         shell: bash
