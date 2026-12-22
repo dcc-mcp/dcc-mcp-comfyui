@@ -740,7 +740,7 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
             "start-comfyui",
             "Start the intended ComfyUI instance at the reported HTTP origin.",
             "Doctor cannot reach /system_stats; an unreachable endpoint is not proof that ComfyUI is absent.",
-            _command_for(args, command),
+            command,
         )
     if reason == "base_url_invalid":
         command = _without_option(command, "--comfyui-base-url")
@@ -751,13 +751,21 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
             "Paths, credentials, queries, and fragments are not endpoint origins.",
             command,
         )
+    if reason == "python_version_unsupported":
+        select_python = _without_option(command, "--python")
+        select_python.extend(["--python", "<SUPPORTED_PYTHON>"])
+        return _next_step(
+            "select-supported-python",
+            f"Select a Python {MIN_PYTHON_VERSION}+ interpreter with --python and repeat the check.",
+            "A Python package install cannot upgrade the interpreter itself; doctor imports both packages from the selected interpreter.",
+            select_python,
+        )
     if reason in {
         "python_missing",
         "python_probe_failed",
         "python_probe_invalid",
         "target_import_failed",
         "core_version_unsupported",
-        "python_version_unsupported",
     }:
         python = str(args.python or sys.executable)
         return _next_step(
@@ -772,8 +780,6 @@ def _preflight_recovery_step(args: argparse.Namespace, command_name: str, reason
                 "--upgrade",
                 "dcc-mcp-comfyui",
                 f"dcc-mcp-core>={MIN_CORE_VERSION},<1",
-                "--python-version",
-                f">={MIN_PYTHON_VERSION}",
             ],
         )
     return _next_step(
@@ -1082,9 +1088,19 @@ def _run_doctor(args: argparse.Namespace, command: str) -> int:
                     "comfyui_version": None,
                     "min_comfyui_version": MIN_COMFYUI_VERSION,
                     "host_root": str(root) if root else None,
-                    "host_root_source": "argument"
-                    if args.dcc_path
-                    else ("receipt" if receipt and receipt.get("comfyui_root") else "environment"),
+                    "host_root_source": (
+                        "argument"
+                        if args.dcc_path
+                        else (
+                            "receipt"
+                            if receipt and receipt.get("comfyui_root")
+                            else (
+                                "environment"
+                                if os.environ.get("DCC_MCP_COMFYUI_DCC_PATH") or os.environ.get("COMFYUI_PATH")
+                                else None
+                            )
+                        )
+                    ),
                 },
                 "endpoint": {"base_url": base_url, "source": base_url_source},
                 "config": sync_config,

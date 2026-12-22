@@ -417,6 +417,91 @@ def test_verify_fails_closed_when_receipted_custom_node_was_modified(tmp_path, c
     assert report["verify"]["directly_usable"] is False
 
 
+def test_doctor_endpoint_unreachable_returns_executable_start_step(capsys, monkeypatch):
+    monkeypatch.setattr(httpx, "Client", lambda **_kwargs: _HttpWithoutSyncNode())
+    real_probe = install_lifecycle._probe_endpoint
+
+    def unreachable_probe(*args, **kwargs):
+        result = real_probe(*args, **kwargs)
+        result.update(
+            {
+                "http_ready": False,
+                "workflow_ready": False,
+                "failure_reason": "endpoint_unreachable",
+            }
+        )
+        return result
+
+    monkeypatch.setattr(install_lifecycle, "_probe_endpoint", unreachable_probe)
+    _mock_python_probe(monkeypatch)
+
+    exit_code = cli.main(
+        [
+            "doctor",
+            "--json",
+            "--comfyui-base-url",
+            "http://127.0.0.1:9",
+            "--python",
+            sys.executable,
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 40
+    assert report["verify"]["failure_reason"] == "endpoint_unreachable"
+    assert report["runtime"]["host_root_source"] is None
+    step = report["next_steps"][0]
+    assert step["id"] == "start-comfyui"
+    assert step["command"][:3] == ["dcc-mcp-comfyui", "doctor", "--json"]
+    assert all(isinstance(arg, str) and arg.strip() and "[" not in arg for arg in step["command"])
+    assert step["command"][step["command"].index("--comfyui-base-url") + 1] == "http://127.0.0.1:9"
+
+
+def test_doctor_python_version_unsupported_returns_interpreter_guidance(capsys, monkeypatch):
+    def old_python_probe(_python):
+        raise install_lifecycle.LifecycleError(
+            install_lifecycle.EXIT_PREFLIGHT,
+            "preflight",
+            "python_version_unsupported",
+            "Python 3.10+ is required; target has 3.9.18.",
+        )
+
+    monkeypatch.setattr(install_lifecycle, "_probe_python", old_python_probe)
+
+    exit_code = cli.main(["doctor", "--json", "--python", sys.executable])
+    report = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 10
+    assert report["failure_reason"] == "python_version_unsupported"
+    step = report["next_steps"][0]
+    assert step["id"] == "select-supported-python"
+    assert step["command"][:3] == ["dcc-mcp-comfyui", "doctor", "--json"]
+    assert step["command"][step["command"].index("--python") + 1] == "<SUPPORTED_PYTHON>"
+    assert "pip" not in step["command"]
+
+
+def test_repair_python_environment_command_has_valid_pip_arguments(capsys, monkeypatch):
+    def unsupported_core(_python):
+        raise install_lifecycle.LifecycleError(
+            install_lifecycle.EXIT_PREFLIGHT,
+            "preflight",
+            "core_version_unsupported",
+            "dcc-mcp-core 0.22.2+ is required.",
+        )
+
+    monkeypatch.setattr(install_lifecycle, "_probe_python", unsupported_core)
+
+    exit_code = cli.main(["doctor", "--json", "--python", sys.executable])
+    report = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 10
+    step = report["next_steps"][0]
+    assert step["id"] == "repair-python-environment"
+    assert step["command"][1:4] == ["-m", "pip", "install"]
+    assert "--python-version" not in step["command"]
+    assert step["command"][-1] == f"dcc-mcp-core>={install_lifecycle.MIN_CORE_VERSION},<1"
+
+
 def test_packaged_install_schema_has_stable_contract():
     schema = load_install_sop_schema()
 

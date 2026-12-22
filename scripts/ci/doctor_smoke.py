@@ -62,16 +62,20 @@ def main() -> None:
             {"id": "typed-connectivity", "status": "failed"},
         ]
         assert report["next_steps"][0]["id"] == "start-comfyui"
-        assert report["next_steps"][0]["command"]
-
-        code, report = _run("doctor", *common)
-        assert code == 40, report
-        assert report["verify"]["failure_reason"] == "endpoint_unreachable"
+        start_command = report["next_steps"][0]["command"]
+        assert start_command[:3] == ["dcc-mcp-comfyui", "doctor", "--json"]
+        assert all(isinstance(arg, str) and arg.strip() and "[" not in arg for arg in start_command)
+        assert start_command[start_command.index("--comfyui-base-url") + 1] == base_url
+        assert start_command[start_command.index("--python") + 1] == sys.executable
+        assert start_command[start_command.index("--receipt-path") + 1] == str(receipt)
 
         code, report = _run("verify", *common, "--comfyui-base-url", "http://user:pass@127.0.0.1:8188/api")
         assert code == 10, report
         assert report["verify"]["failure_reason"] == "base_url_invalid"
-        assert report["next_steps"][0]["id"] == "set-comfyui-origin"
+        origin_step = report["next_steps"][0]
+        assert origin_step["id"] == "set-comfyui-origin"
+        assert origin_step["command"][:3] == ["dcc-mcp-comfyui", "verify", "--json"]
+        assert origin_step["command"][origin_step["command"].index("--comfyui-base-url") + 1] == "<COMFYUI_HTTP_ORIGIN>"
 
 
 if __name__ == "__main__":
