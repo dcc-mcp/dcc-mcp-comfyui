@@ -1,5 +1,7 @@
 # Install DCC Buddy for ComfyUI
 
+<!-- install-sop-version: 1 -->
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-comfyui-icon-dark.svg">
   <img align="right" src="docs/assets/dcc-buddy-comfyui-icon.svg" width="32" height="32" alt="">
@@ -283,16 +285,17 @@ placeholder.
 | `10` | Preflight failed: path, interpreter, config, receipt, or ownership is invalid. |
 | `20` | Reserved for pinned acquisition or integrity failure. |
 | `30` | Install, uninstall, receipt commit, or rollback failed. |
-| `40` | Endpoint or typed verify-to-usable failed. |
-| `50` | A restart is required, including a proven Windows file lock. |
+| `40` | Endpoint or typed verify-to-usable failed, including a required ComfyUI restart. |
+| `50` | Reserved for a proven native artifact lock with deferred cleanup; this pure-Python adapter never emits it. |
 
 ## Troubleshooting
 
 - `comfyui_root_required` or `comfyui_root_invalid`: pass the exact root that
   contains `main.py` and `custom_nodes`. Do not substitute the output, input,
   model, or application-launcher directory.
-- `target_import_failed` or `core_version_unsupported`: install the adapter and
-  supported Core into the exact `--python`, then repeat the read-only plan.
+- `target_import_failed`, `core_version_unsupported`, or
+  `python_version_unsupported`: install the adapter and supported Core into the
+  exact Python 3.10+ `--python`, then repeat the read-only plan.
 - `sync_config_missing`: official workflows remain available; configure both
   trusted roots only when Blender revision sync is wanted. Doctor never guesses
   or creates them.
@@ -309,8 +312,10 @@ placeholder.
 - `installed_file_set_mismatch` or `installed_file_digest_mismatch`: inspect the
   target manually. The lifecycle will not overwrite or uninstall files outside
   its receipt.
-- `windows_file_lock`: save work, stop only the reported ComfyUI process, and
-  repeat the returned command. No UI automation is attempted.
+- `previous_state_cleanup_failed`: the new custom node is committed, but a
+  generated backup could not be removed. Inspect the returned pending cleanup
+  paths, stop the specific ComfyUI process only if it holds the file, and rerun
+  `verify`. No UI automation is attempted.
 
 The DCC Buddy Core catalog still needs to publish this runbook as the adapter's
 `instructions_url`; that cross-repository catalog entry is not installed or
