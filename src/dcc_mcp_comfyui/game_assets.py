@@ -14,6 +14,12 @@ from copy import deepcopy
 from importlib.resources import files
 from typing import Any
 
+from dcc_mcp_comfyui._contracts import (
+    check_link,
+    extract_choices,
+    is_load_image_input,
+    is_workflow_link,
+)
 from dcc_mcp_comfyui.bridge import ComfyUIBridge, ComfyUIWorkflowError
 
 _KINDS = ("all", "image", "cutout", "mesh")
@@ -127,18 +133,6 @@ def build_asset_workflow(
     }
 
 
-def _choices(spec: list) -> list | None:
-    if isinstance(spec[0], list):
-        return spec[0]
-    if spec[0] == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
-        return spec[1].get("options")
-    if spec[0] == "COMFY_DYNAMICCOMBO_V3" and len(spec) > 1 and isinstance(spec[1], dict):
-        options = spec[1].get("options", [])
-        if isinstance(options, list) and all(isinstance(option, dict) and "key" in option for option in options):
-            return [option["key"] for option in options]
-    return None
-
-
 def _check_contracts(workflow: dict, catalog: dict, models: dict) -> list[dict[str, str]]:
     """Check a single live snapshot; never infer missing models from filenames."""
     blockers = []
@@ -175,17 +169,14 @@ def _check_contracts(workflow: dict, catalog: dict, models: dict) -> list[dict[s
             if not isinstance(spec, (list, tuple)) or not spec:
                 block("unsupported_input", node_id, field)
                 continue
-            if isinstance(value, list):
-                upstream = workflow.get(value[0], {})
-                upstream_contract = catalog.get(upstream.get("class_type"))
-                output_types = upstream_contract.get("output", []) if isinstance(upstream_contract, dict) else []
-                if not isinstance(output_types, list) or len(output_types) <= value[1]:
-                    block("unsupported_output_slot", node_id, field)
-                elif isinstance(spec[0], str) and output_types[value[1]] not in spec[0].split(",") and spec[0] != "*":
-                    block("incompatible_link", node_id, field)
+            if is_workflow_link(value):
+                link_issue = check_link(workflow, catalog, value, spec[0])
+                if link_issue is not None:
+                    code = "incompatible_link" if link_issue["issue"] == "type_mismatch" else "unsupported_output_slot"
+                    block(code, node_id, field)
                 continue
-            choices = _choices(spec)
-            if node["class_type"] == "LoadImage" and field == "image":
+            choices = extract_choices(spec)
+            if is_load_image_input(node["class_type"], field):
                 # This widget's options may omit uploaded files in subfolders.
                 # ComfyUI's VALIDATE_INPUTS owns the final existence check.
                 continue

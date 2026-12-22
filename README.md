@@ -279,11 +279,11 @@ expire after eight seconds.
 
 ## Skills
 
-The wheel includes five validated Skills and 22 typed tools:
+The wheel includes five validated Skills and 23 typed tools:
 
 | Skill | Tools | Boundary |
 |---|---:|---|
-| `comfyui-workflow` | 5 | Validate, submit, monitor, resolve prompt-owned artifacts, and stage versioned 3D assets |
+| `comfyui-workflow` | 6 | Audit dependencies, validate, submit, monitor, resolve prompt-owned artifacts, and stage versioned 3D assets |
 | `comfyui-catalog` | 8 | Features, model folders, models, embeddings, node summaries/contracts, redacted runtime status, and opt-in live canvas layout |
 | `comfyui-queue` | 4 | Redacted queue inspection, exact cancellation/history deletion, and memory reclamation |
 | `comfyui-assets` | 2 | Bounded image upload and atomic prompt-owned artifact download |

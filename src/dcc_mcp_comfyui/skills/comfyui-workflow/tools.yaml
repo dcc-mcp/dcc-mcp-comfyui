@@ -38,6 +38,173 @@ tools:
       open_world_hint: true
     tags: [comfyui, workflow, validation]
 
+  - name: audit_workflow_dependencies
+    description: Run a read-only dependency preflight audit on a ComfyUI API-format workflow (missing nodes, missing models, invalid enum values, incompatible links, and missing required inputs).
+    source_file: scripts/audit_workflow_dependencies.py
+    execution: sync
+    job_strategy: monolithic
+    affinity: any
+    enforce_thread_affinity: true
+    timeout_hint_secs: 30
+    input_schema:
+      type: object
+      required: [workflow]
+      additionalProperties: false
+      properties:
+        workflow:
+          type: object
+          minProperties: 1
+          description: Prompt JSON exported by ComfyUI using Save API Format.
+        max_candidates_per_missing:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+          description: Maximum number of local candidate suggestions returned per missing model or invalid enum value.
+    output_schema:
+      type: object
+      required: [success, message, context]
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        context:
+          type: object
+          required:
+            - ready
+            - node_count
+            - errors
+            - missing_nodes
+            - missing_models
+            - invalid_enum_values
+            - incompatible_links
+            - missing_required_inputs
+          additionalProperties: false
+          properties:
+            ready:
+              type: boolean
+            node_count:
+              type: integer
+              minimum: 0
+            errors:
+              type: array
+              items:
+                type: string
+            missing_nodes:
+              type: array
+              items:
+                type: object
+                required: [node_id, class_type]
+                additionalProperties: false
+                properties:
+                  node_id:
+                    type: string
+                  class_type:
+                    type: string
+            missing_models:
+              type: array
+              items:
+                type: object
+                required:
+                  - node_id
+                  - class_type
+                  - input_name
+                  - requested_value
+                  - model_folder
+                  - available_count
+                  - sample_candidates
+                additionalProperties: false
+                properties:
+                  node_id:
+                    type: string
+                  class_type:
+                    type: string
+                  input_name:
+                    type: string
+                  requested_value: {}
+                  model_folder:
+                    type: [string, "null"]
+                  available_count:
+                    type: integer
+                    minimum: 0
+                  sample_candidates:
+                    type: array
+                    items:
+                      type: string
+            invalid_enum_values:
+              type: array
+              items:
+                type: object
+                required:
+                  - node_id
+                  - class_type
+                  - input_name
+                  - requested_value
+                  - allowed_count
+                  - sample_allowed
+                additionalProperties: false
+                properties:
+                  node_id:
+                    type: string
+                  class_type:
+                    type: string
+                  input_name:
+                    type: string
+                  requested_value: {}
+                  allowed_count:
+                    type: integer
+                    minimum: 0
+                  sample_allowed:
+                    type: array
+            incompatible_links:
+              type: array
+              items:
+                type: object
+                required:
+                  - node_id
+                  - class_type
+                  - input_name
+                  - upstream_node_id
+                  - upstream_slot
+                  - actual_type
+                  - expected_type
+                additionalProperties: false
+                properties:
+                  node_id:
+                    type: string
+                  class_type:
+                    type: string
+                  input_name:
+                    type: string
+                  upstream_node_id:
+                    type: string
+                  upstream_slot:
+                    type: integer
+                  actual_type:
+                    type: [string, "null"]
+                  expected_type:
+                    type: [string, "null"]
+            missing_required_inputs:
+              type: array
+              items:
+                type: object
+                required: [node_id, class_type, input_name]
+                additionalProperties: false
+                properties:
+                  node_id:
+                    type: string
+                  class_type:
+                    type: string
+                  input_name:
+                    type: string
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: true
+    tags: [comfyui, workflow, validation, preflight, models]
+
   - name: submit_workflow
     description: Submit a validated ComfyUI API-format prompt for queue execution.
     source_file: scripts/submit_workflow.py

@@ -48,6 +48,23 @@ Validate a ComfyUI API-format prompt against the running ComfyUI instance.
 
 **Returns:** validation result with errors, warnings, and node count.
 
+### audit_workflow_dependencies
+
+Run a read-only, side-effect-free dependency preflight audit on a ComfyUI
+API-format prompt against live `/object_info` contracts (and bounded
+`/models/{folder}` lookups when needed). Never downloads files, installs custom
+nodes, or modifies disk state.
+
+**Parameters:**
+- `workflow` (object, required): Prompt JSON exported with **Save (API Format)**.
+- `max_candidates_per_missing` (integer, optional): Maximum candidate names returned per missing model or invalid enum value (1–20, default: 5).
+
+**Returns:** structured preflight report with `ready`, `node_count`, `errors`,
+`missing_nodes`, `missing_models` (with `model_folder`, `available_count`, and
+bounded `sample_candidates`), `invalid_enum_values`, `incompatible_links`, and
+`missing_required_inputs`. `LoadImage.image` subfolder uploads are not falsely
+rejected, and `COMFY_DYNAMICCOMBO_V3` option keys are respected.
+
 ### submit_workflow
 
 Submit a ComfyUI API-format prompt for execution. UI workflow JSON from the
