@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -178,8 +179,15 @@ def _validate_ci_contract(text: str) -> None:
     assert "repository: dcc-mcp/dcc-mcp-core" not in text
 
     test_job = jobs["test"]
-    include = test_job["strategy"]["matrix"]["include"]
-    assert {entry["core-version"] for entry in include} == {"0.22.2"}
+    raw_include = test_job["strategy"]["matrix"]["include"]
+    if isinstance(raw_include, str) and "fromJSON(" in raw_include:
+        arrays = re.findall(r"'(\[.*?\])'", raw_include)
+        assert len(arrays) == 2, f"Expected full and PR matrix arrays in {raw_include}"
+        matrix_includes = [json.loads(array) for array in arrays]
+    else:
+        matrix_includes = [raw_include]
+    for include in matrix_includes:
+        assert {entry["core-version"] for entry in include} == {"0.22.2"}
     _, install = _step(test_job, "Install resolved adapter and Core")
     assert 'python -m pip install -e ".[dev]" "dcc-mcp-core==${{ matrix.core-version }}"' in install["run"]
     _, verify = _step(test_job, "Verify resolved dependency versions")
