@@ -555,7 +555,7 @@ wheels = [
 
 [[package]]
 name = "dcc-mcp-comfyui"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "." }
 dependencies = [
     { name = "dcc-mcp-core" },

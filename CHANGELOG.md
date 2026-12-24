@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.8...v0.1.9) (2026-12-24)
+
+
+### Features
+
+* **install:** complete agent-first Install SOP v1 conformance ([25d85dc](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/25d85dcb29a5ce2a149b556a6a74b0f3b0a62b9b))
+* **install:** complete agent-first Install SOP v1 conformance ([5d4e44a](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/5d4e44a351dd759d6a0f08593c0261c73f057fb6))
+* **workflow:** add read-only workflow dependency and model preflight audit ([8a69989](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/8a69989e0fca11c11aabde9ce5219e44f63742e1))
+* **workflow:** add read-only workflow dependency and model preflight audit ([444c91c](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/444c91c3763cf2610d92cbffeb0e8d4d0e3f4edc))
+
+
+### Bug Fixes
+
+* **ci:** migrate vx setup pins to vx-org v0.9.40 ([b1a41df](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/b1a41df9c14bf5f05f080eae441be14994991557))
+* **ci:** trigger macOS opt-in on label and restore workflow contract lint ([8ca95ee](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/8ca95ee2d41b4cdfff9f4c91b6b5f58b9862685f))
+* **install:** make doctor recovery steps executable ([deeaa22](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/deeaa22c7eb4f193a54b559153aa385fa6d6bbf6))
+* **workflow:** resolve review findings for dependency audit ([c1cf33d](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/c1cf33dc1c4afd48fc4f93db1e23f501306e6727))
+
 ## [0.1.8](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.7...v0.1.8) (2026-12-12)
 
 
