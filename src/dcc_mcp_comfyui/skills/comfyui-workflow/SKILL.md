@@ -114,6 +114,51 @@ root, then materialize the immutable revision beneath ComfyUI `input/3d`.
 **Returns:** path-free revision manifest, ComfyUI-relative input name, and local
 ComfyUI `/view` URL. The tool never accepts an absolute source or destination root.
 
+### list_workflows
+
+List saved API-format workflows inside `DCC_MCP_COMFYUI_WORKFLOW_DIR` without
+exposing filesystem paths.
+
+### get_workflow
+
+Read one saved API-format workflow and its optional `.lock.json` provenance
+manifest by safe logical name.
+
+### analyze_workflow
+
+Produce a structured static summary (`workflow_sha256`, `node_count`,
+`class_types`, `roots`, `sinks`, `links`, `dangling_links`, `model_references`)
+for either an inline `workflow` or a saved workflow identified by `name`.
+
+### node_info
+
+Query the live ComfyUI node contract for one exact `node_class` with summarized
+`required_inputs`, `optional_inputs`, `output_types`, and `python_module`.
+
+### create_workflow
+
+Construct or incrementally modify a ComfyUI API-format workflow starting from
+the built-in `txt2img` template or an existing `workflow` object using ordered
+`add_node`, `remove_node`, `set_input`, and `connect` operations. By default
+(`validate: true`) the output is validated live against `validate_workflow`.
+
+### save_workflow
+
+Atomically persist `<name>.json` and `<name>.lock.json` beneath
+`DCC_MCP_COMFYUI_WORKFLOW_DIR` with workflow SHA-256, optional model file
+SHA-256 hashes, live node module metadata, runtime version, and custom-node git
+HEAD commits. Marked destructive because it writes/overwrites files on disk;
+supports `dry_run: true`, requires `overwrite: true` to replace existing files,
+and verifies persisted bytes and hashes via immediate write-after-readback.
+
+### verify_lock
+
+Fail-closed verification of `<name>.json` against `<name>.lock.json`, checking
+raw file bytes SHA-256, canonical workflow SHA-256, locked model hashes (or live
+catalog presence when unhashed), node module drift, runtime version drift, and
+custom-node git commit drift. Returns an error envelope with structured `drifts`
+whenever drift or tampering is detected.
+
 ## Usage
 
 ```json
@@ -131,3 +176,6 @@ ComfyUI `/view` URL. The tool never accepts an absolute source or destination ro
 - `DCC_MCP_COMFYUI_SYNC_SOURCE_ROOT`: Trusted producer export root (required for 3D sync)
 - `DCC_MCP_COMFYUI_INPUT_DIR`: Trusted ComfyUI input root (required for 3D sync)
 - `DCC_MCP_COMFYUI_SYNC_MAX_ASSET_BYTES`: Maximum inbound bytes (default: 268435456)
+- `DCC_MCP_COMFYUI_WORKFLOW_DIR`: Trusted workflow library root (required for workflow library, save, and lock verification)
+- `DCC_MCP_COMFYUI_MODELS_DIR`: Optional ComfyUI `models/` root for streaming model SHA-256 hashing and drift verification
+- `DCC_MCP_COMFYUI_CUSTOM_NODES_DIR`: Optional ComfyUI `custom_nodes/` root for reading custom-node git HEAD commits
