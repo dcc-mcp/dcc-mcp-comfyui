@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.10](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.9...v0.1.10) (2026-12-26)
+
+
+### Documentation
+
+* refresh the generated DCC Buddy host matrix pointer ([584fc61](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/584fc618f7531b671f73a2406fd1e3462cfa5c6b))
+* refresh the generated DCC Buddy host matrix pointer ([66940f8](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/66940f8de9c49ee0354d214edd09fc87f724e305))
+
 ## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.8...v0.1.9) (2026-12-24)
 
 
