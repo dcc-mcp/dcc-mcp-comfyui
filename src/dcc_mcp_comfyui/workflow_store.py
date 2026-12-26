@@ -220,7 +220,7 @@ def _read_existing_file_nofollow(path: Path, *, max_bytes: int, label: str) -> b
             close_handle(handle)
             raise
     else:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(os.fspath(path), flags)
         except FileNotFoundError:
@@ -297,6 +297,57 @@ def _workflow_write_lock(root: Path, name: str, *, timeout: float = 10.0) -> Ite
                         raise
                     if time.monotonic() >= deadline:
                         raise WorkflowStoreError(f"timed out acquiring write lock for workflow '{name}'") from exc
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _workflow_read_lock(root: Path, name: str, *, timeout: float = 10.0) -> Iterator[None]:
+    """Acquire a non-creating read-side advisory lock when the lock file exists and is accessible."""
+    lock_filename = f".{name}.write.lock"
+    lock_file = _resolve_within_root(root, lock_filename, label=lock_filename)
+    mode = "r+b" if os.name == "nt" else "rb"
+    try:
+        handle = lock_file.open(mode)
+    except OSError:
+        yield
+        return
+
+    with handle:
+        if os.name == "nt":
+            import msvcrt
+
+            deadline = time.monotonic() + timeout
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise WorkflowStoreError(f"timed out acquiring read lock for workflow '{name}'") from exc
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise WorkflowStoreError(f"timed out acquiring read lock for workflow '{name}'") from exc
                     time.sleep(0.02)
             try:
                 yield
@@ -1191,18 +1242,23 @@ def verify_lock(
     wf_path = _resolve_within_root(root, wf_filename, label=wf_filename)
     lock_path = _resolve_within_root(root, lock_filename, label=lock_filename)
 
-    with _workflow_write_lock(root, safe_name):
-        raw_lock, _ = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
-        lock_data = _validate_lock_schema(raw_lock, lock_filename)
-        workflow, workflow_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
-    _check_shape_or_raise(workflow)
+    for attempt in range(2):
+        with _workflow_read_lock(root, safe_name):
+            raw_lock, _ = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
+            lock_data = _validate_lock_schema(raw_lock, lock_filename)
+            workflow, workflow_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
+        _check_shape_or_raise(workflow)
+        actual_file_sha = _sha256_bytes(workflow_raw)
+        expected_file_sha = lock_data["workflow_file_sha256"]
+        actual_wf_sha = canonical_workflow_sha256(workflow)
+        expected_wf_sha = lock_data["workflow_sha256"]
+        if (actual_file_sha == expected_file_sha and actual_wf_sha == expected_wf_sha) or attempt == 1:
+            break
 
     drifts: list[dict[str, Any]] = []
     unverified_checks: list[str] = []
     truncated_folder_set = set(truncated_folders or ())
 
-    actual_file_sha = _sha256_bytes(workflow_raw)
-    expected_file_sha = lock_data["workflow_file_sha256"]
     if actual_file_sha != expected_file_sha:
         drifts.append(
             {
@@ -1214,8 +1270,6 @@ def verify_lock(
             }
         )
 
-    actual_wf_sha = canonical_workflow_sha256(workflow)
-    expected_wf_sha = lock_data["workflow_sha256"]
     if actual_wf_sha != expected_wf_sha:
         drifts.append(
             {

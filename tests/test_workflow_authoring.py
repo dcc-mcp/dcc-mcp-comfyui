@@ -1158,6 +1158,7 @@ def test_read_existing_file_nofollow_posix_rejects_eloop(tmp_path: Path, monkeyp
 
     seen_flags: list[int] = []
     nofollow = getattr(os, "O_NOFOLLOW", 0x20000)
+    nonblock = getattr(os, "O_NONBLOCK", 0x800)
 
     def _fake_open(path: str, flags: int) -> int:
         seen_flags.append(flags)
@@ -1165,15 +1166,16 @@ def test_read_existing_file_nofollow_posix_rejects_eloop(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(os, "name", "posix")
     monkeypatch.setattr(os, "O_NOFOLLOW", nofollow, raising=False)
+    monkeypatch.setattr(os, "O_NONBLOCK", nonblock, raising=False)
     monkeypatch.setattr(os, "open", _fake_open)
 
     with pytest.raises(WorkflowStoreError, match="must not be a symlink"):
         store_mod._read_existing_file_nofollow(tmp_path / "linked.json", max_bytes=1024, label="linked.json")
 
-    assert seen_flags == [os.O_RDONLY | nofollow]
+    assert seen_flags == [os.O_RDONLY | nofollow | nonblock]
 
 
-def test_verify_lock_acquires_workflow_write_lock_only_around_pair_read(
+def test_verify_lock_acquires_workflow_read_lock_only_around_pair_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import dcc_mcp_comfyui.workflow_store as store_mod
@@ -1183,7 +1185,7 @@ def test_verify_lock_acquires_workflow_write_lock_only_around_pair_read(
     save_workflow(wf_dir, "pair_lock", wf)
 
     events: list[str] = []
-    real_lock = store_mod._workflow_write_lock
+    real_lock = store_mod._workflow_read_lock
     real_read = store_mod._read_bounded_json
     real_extract = store_mod.extract_model_references
 
@@ -1202,7 +1204,7 @@ def test_verify_lock_acquires_workflow_write_lock_only_around_pair_read(
         events.append("drift_checks_start")
         return real_extract(graph, available_folders=available_folders)
 
-    monkeypatch.setattr(store_mod, "_workflow_write_lock", _tracked_lock)
+    monkeypatch.setattr(store_mod, "_workflow_read_lock", _tracked_lock)
     monkeypatch.setattr(store_mod, "_read_bounded_json", _tracked_read)
     monkeypatch.setattr(store_mod, "extract_model_references", _tracked_extract)
 
@@ -1215,3 +1217,51 @@ def test_verify_lock_acquires_workflow_write_lock_only_around_pair_read(
         "lock_exit:pair_lock",
         "drift_checks_start",
     ]
+
+
+def test_verify_lock_works_with_missing_or_unwritable_lock_file_and_retries_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    wf_dir = tmp_path / "workflows"
+    wf = create_workflow(template="txt2img")["workflow"]
+    save_workflow(wf_dir, "readonly_case", wf)
+
+    # Case 1: advisory lock file removed -> verify_lock must succeed without recreating it.
+    lock_file = wf_dir / ".readonly_case.write.lock"
+    lock_file.unlink(missing_ok=True)
+    report_missing = verify_lock(wf_dir, "readonly_case", check_live=False)
+    assert report_missing["lock_valid"] is True
+    assert not lock_file.exists()
+
+    # Case 2: advisory lock file cannot be opened (e.g. read-only mount / non-writable lock file).
+    lock_file.write_bytes(b"")
+    real_open = Path.open
+
+    def _deny_lock_open(self: Path, mode: str = "r", *args, **kwargs):
+        if self == lock_file:
+            raise PermissionError("read-only filesystem")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _deny_lock_open)
+    report_ro = verify_lock(wf_dir, "readonly_case", check_live=False)
+    assert report_ro["lock_valid"] is True
+
+    # Case 3: transient mixed read on first attempt retries once and succeeds on consistent second pair.
+    wf_path = wf_dir / "readonly_case.json"
+    real_read = store_mod._read_bounded_json
+    wf_reads = {"count": 0}
+
+    def _transient_read(path: Path, *, max_bytes: int, label: str):
+        if path == wf_path and wf_reads["count"] == 0:
+            wf_reads["count"] += 1
+            return {"1": {"class_type": "SaveImage", "inputs": {}}}, b"{}"
+        if path == wf_path:
+            wf_reads["count"] += 1
+        return real_read(path, max_bytes=max_bytes, label=label)
+
+    monkeypatch.setattr(store_mod, "_read_bounded_json", _transient_read)
+    report_retry = verify_lock(wf_dir, "readonly_case", check_live=False)
+    assert report_retry["lock_valid"] is True
+    assert wf_reads["count"] == 2
