@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -911,3 +912,205 @@ def test_verify_lock_checks_duplicate_model_refs_and_folder_aliases(tmp_path: Pa
     assert any(
         item["kind"] == "model_lock_missing" and item["expected"]["node_id"] == "8" for item in missing_dup["drifts"]
     )
+
+
+def test_offline_save_and_verify_lock_keep_null_node_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wf_dir = tmp_path / "workflows"
+    monkeypatch.setenv("DCC_MCP_COMFYUI_WORKFLOW_DIR", str(wf_dir))
+    wf = create_workflow(template="txt2img")["workflow"]
+
+    save_mod = _load_script("save_workflow")
+    verify_mod = _load_script("verify_lock")
+
+    saved = save_mod.main(name="offline_case", workflow=wf, query_live=False)
+    assert saved["success"] is True
+    node_modules = saved["context"]["lock"]["node_modules"]
+    expected_classes = {node["class_type"] for node in wf.values()}
+    assert set(node_modules) == expected_classes
+    assert all(val is None for val in node_modules.values())
+
+    verified = verify_mod.main(name="offline_case", check_live=False)
+    assert verified["success"] is True
+    assert verified["context"]["lock_valid"] is True
+    assert verified["context"]["drifts"] == []
+    assert verified["postcondition"]["verified"] is False
+    for cls in expected_classes:
+        assert f"node_module:{cls}" in verified["context"]["unverified_checks"]
+
+    # Removing a key explicitly must still fail closed with node_module_lock_missing.
+    lock_path = wf_dir / "offline_case.lock.json"
+    lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock_data["node_modules"].pop("SaveImage")
+    lock_path.write_text(json.dumps(lock_data, indent=2), encoding="utf-8")
+
+    missing = verify_mod.main(name="offline_case", check_live=False)
+    assert missing["success"] is False
+    assert missing["context"]["lock_valid"] is False
+    assert any(
+        item["kind"] == "node_module_lock_missing" and item["target"] == "SaveImage"
+        for item in missing["context"]["drifts"]
+    )
+
+
+def test_verify_lock_detects_python_and_pytorch_runtime_drift(tmp_path: Path) -> None:
+    wf_dir = tmp_path / "workflows"
+    models_dir = tmp_path / "models"
+    (models_dir / "checkpoints").mkdir(parents=True)
+    (models_dir / "checkpoints" / "model.safetensors").write_bytes(b"ckpt")
+    wf = create_workflow(template="txt2img")["workflow"]
+    object_info = _fake_object_info()
+    locked_runtime = {
+        "system": {
+            "comfyui_version": "0.31.0",
+            "python_version": "3.12.10",
+            "pytorch_version": "2.6.0",
+        }
+    }
+    save_workflow(
+        wf_dir,
+        "runtime_fields",
+        wf,
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status=locked_runtime,
+    )
+
+    # Matching runtime passes cleanly.
+    ok_report = verify_lock(
+        wf_dir,
+        "runtime_fields",
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status=locked_runtime,
+    )
+    assert ok_report["lock_valid"] is True
+    assert ok_report["drifts"] == []
+
+    # Changed python_version and missing pytorch_version both produce runtime_version_mismatch.
+    drifted = verify_lock(
+        wf_dir,
+        "runtime_fields",
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status={
+            "system": {
+                "comfyui_version": "0.31.0",
+                "python_version": "3.12.11",
+            }
+        },
+    )
+    assert drifted["lock_valid"] is False
+    by_target = {item["target"]: item for item in drifted["drifts"] if item["kind"] == "runtime_version_mismatch"}
+    assert set(by_target) == {"python_version", "pytorch_version"}
+    assert by_target["python_version"]["expected"] == "3.12.10"
+    assert by_target["python_version"]["actual"] == "3.12.11"
+    assert by_target["pytorch_version"]["expected"] == "2.6.0"
+    assert by_target["pytorch_version"]["actual"] is None
+
+
+def test_save_workflow_preserves_backup_on_rollback_failure_and_ignores_post_commit_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    wf_dir = tmp_path / "workflows"
+    wf_v1 = create_workflow(template="txt2img")["workflow"]
+    wf_v2 = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "2", "input_name": "width", "value": 768}],
+    )["workflow"]
+    save_workflow(wf_dir, "rollback_guard", wf_v1)
+
+    wf_path = wf_dir / "rollback_guard.json"
+    orig_wf_bytes = wf_path.read_bytes()
+    real_replace = os.replace
+    real_read_json = store_mod._read_bounded_json
+    readback_failed = {"value": False}
+
+    def _fail_readback(path: Path, *, max_bytes: int, label: str):
+        if path == wf_path:
+            readback_failed["value"] = True
+            raise WorkflowStoreError("forced readback failure")
+        return real_read_json(path, max_bytes=max_bytes, label=label)
+
+    def _fail_backup_restore(src: os.PathLike[str] | str, dst: os.PathLike[str] | str) -> None:
+        if readback_failed["value"] and Path(dst) == wf_path:
+            raise OSError("restore denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod, "_read_bounded_json", _fail_readback)
+    monkeypatch.setattr(os, "replace", _fail_backup_restore)
+
+    with pytest.raises(WorkflowStoreError, match="rollback could not restore") as exc_info:
+        save_workflow(wf_dir, "rollback_guard", wf_v2, overwrite=True)
+
+    message = str(exc_info.value)
+    assert "rollback_guard.json" in message
+    assert str(wf_dir) not in message
+    assert exc_info.value.__cause__ is not None
+
+    retained = [p for p in wf_dir.glob(".rollback_guard.json.*.tmp")]
+    assert len(retained) == 1
+    assert retained[0].read_bytes() == orig_wf_bytes
+
+    # Post-commit backup cleanup failure must not convert a committed save into an error.
+    monkeypatch.setattr(store_mod, "_read_bounded_json", real_read_json)
+    monkeypatch.setattr(os, "replace", real_replace)
+    real_unlink = Path.unlink
+
+    def _fail_cleanup(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith(".rollback_guard.") and self.suffix == ".tmp":
+            raise PermissionError("unlink denied")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _fail_cleanup)
+    committed = save_workflow(wf_dir, "rollback_guard", wf_v2, overwrite=True)
+    assert committed["saved"] is True
+    assert committed["readback_verified"] is True
+
+
+def test_save_workflow_bounds_existing_backup_read(tmp_path: Path) -> None:
+    from dcc_mcp_comfyui.workflow_store import MAX_LOCK_BYTES, MAX_WORKFLOW_BYTES
+
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    wf = create_workflow(template="txt2img")["workflow"]
+
+    (wf_dir / "too_big_wf.json").write_bytes(b"x" * (MAX_WORKFLOW_BYTES + 1))
+    with pytest.raises(WorkflowStoreError, match="exceeds"):
+        save_workflow(wf_dir, "too_big_wf", wf, overwrite=True)
+
+    (wf_dir / "too_big_lock.lock.json").write_bytes(b"x" * (MAX_LOCK_BYTES + 1))
+    with pytest.raises(WorkflowStoreError, match="exceeds"):
+        save_workflow(wf_dir, "too_big_lock", wf, overwrite=True)
+
+
+def test_workflow_write_lock_posix_honors_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+    import sys
+    import types
+
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    flags_seen: list[int] = []
+
+    class _FakeFcntl(types.ModuleType):
+        LOCK_EX = 2
+        LOCK_NB = 4
+        LOCK_UN = 8
+
+        @staticmethod
+        def flock(fd: int, operation: int) -> None:
+            flags_seen.append(operation)
+            if operation & _FakeFcntl.LOCK_EX:
+                raise BlockingIOError(errno.EAGAIN, "resource temporarily unavailable")
+
+    monkeypatch.setitem(sys.modules, "fcntl", _FakeFcntl("fcntl"))
+    monkeypatch.setattr(os, "name", "posix")
+
+    with pytest.raises(WorkflowStoreError, match="timed out acquiring write lock"):
+        with store_mod._workflow_write_lock(tmp_path, "contended", timeout=0.05):
+            pass
+
+    assert flags_seen
+    assert all(flag == (_FakeFcntl.LOCK_EX | _FakeFcntl.LOCK_NB) for flag in flags_seen)

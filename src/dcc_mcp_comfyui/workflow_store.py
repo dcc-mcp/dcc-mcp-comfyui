@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import tempfile
@@ -27,6 +29,7 @@ from dcc_mcp_comfyui._contracts import (
 )
 
 LOCK_SCHEMA_VERSION = "1.0"
+logger = logging.getLogger(__name__)
 MAX_LOCK_BYTES = 1 * 1024 * 1024
 MAX_LIST_WORKFLOWS = 500
 MAX_AUTHORING_OPS = 256
@@ -209,7 +212,17 @@ def _workflow_write_lock(root: Path, name: str, *, timeout: float = 10.0) -> Ite
         else:
             import fcntl
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise WorkflowStoreError(f"timed out acquiring write lock for workflow '{name}'") from exc
+                    time.sleep(0.02)
             try:
                 yield
             finally:
@@ -647,10 +660,10 @@ def build_lock_manifest(
         {
             node["class_type"]
             for node in workflow.values()
-            if isinstance(node, dict) and isinstance(node.get("class_type"), str)
+            if isinstance(node, dict) and isinstance(node.get("class_type"), str) and node["class_type"].strip()
         }
     )
-    node_modules: dict[str, str | None] = {}
+    node_modules: dict[str, str | None] = {cls: None for cls in node_classes}
     custom_packs: set[str] = set()
     if isinstance(object_info, Mapping):
         for cls in node_classes:
@@ -897,13 +910,27 @@ def save_workflow(
         lock_backup: Path | None = None
         wf_replaced = False
         lock_replaced = False
+        committed = False
+        retained_backups: set[Path] = set()
         try:
             wf_tmp = _write_temp_bytes(wf_path, workflow_bytes)
             lock_tmp = _write_temp_bytes(lock_path, lock_bytes)
             if wf_path.is_file():
-                wf_backup = _write_temp_bytes(wf_path, wf_path.read_bytes())
+                wf_size = wf_path.stat().st_size
+                if wf_size > MAX_WORKFLOW_BYTES:
+                    raise WorkflowStoreError(f"{wf_filename} exceeds the {MAX_WORKFLOW_BYTES}-byte limit")
+                existing_wf_bytes = wf_path.read_bytes()
+                if len(existing_wf_bytes) > MAX_WORKFLOW_BYTES:
+                    raise WorkflowStoreError(f"{wf_filename} exceeds the {MAX_WORKFLOW_BYTES}-byte limit")
+                wf_backup = _write_temp_bytes(wf_path, existing_wf_bytes)
             if lock_path.is_file():
-                lock_backup = _write_temp_bytes(lock_path, lock_path.read_bytes())
+                lock_size = lock_path.stat().st_size
+                if lock_size > MAX_LOCK_BYTES:
+                    raise WorkflowStoreError(f"{lock_filename} exceeds the {MAX_LOCK_BYTES}-byte limit")
+                existing_lock_bytes = lock_path.read_bytes()
+                if len(existing_lock_bytes) > MAX_LOCK_BYTES:
+                    raise WorkflowStoreError(f"{lock_filename} exceeds the {MAX_LOCK_BYTES}-byte limit")
+                lock_backup = _write_temp_bytes(lock_path, existing_lock_bytes)
 
             os.replace(wf_tmp, wf_path)
             wf_tmp = None
@@ -921,7 +948,9 @@ def save_workflow(
                 raise WorkflowStoreError("write-after-readback failed: canonical workflow hash mismatch")
             if _sha256_bytes(read_lock_raw) != _sha256_bytes(lock_bytes) or read_lock != lock_manifest:
                 raise WorkflowStoreError("write-after-readback failed: lock manifest mismatch")
-        except Exception:
+            committed = True
+        except Exception as save_exc:
+            restore_failures: list[str] = []
             if lock_replaced:
                 try:
                     if lock_backup is not None:
@@ -930,7 +959,11 @@ def save_workflow(
                     else:
                         lock_path.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    if lock_backup is not None:
+                        retained_backups.add(lock_backup)
+                        restore_failures.append(f"{lock_filename} (backup retained: {lock_backup.name})")
+                    else:
+                        restore_failures.append(f"{lock_filename} (remove failed)")
             if wf_replaced:
                 try:
                     if wf_backup is not None:
@@ -939,12 +972,25 @@ def save_workflow(
                     else:
                         wf_path.unlink(missing_ok=True)
                 except OSError:
-                    pass
+                    if wf_backup is not None:
+                        retained_backups.add(wf_backup)
+                        restore_failures.append(f"{wf_filename} (backup retained: {wf_backup.name})")
+                    else:
+                        restore_failures.append(f"{wf_filename} (remove failed)")
+            if restore_failures:
+                raise WorkflowStoreError(
+                    f"save failed and rollback could not restore: {', '.join(restore_failures)}"
+                ) from save_exc
             raise
         finally:
             for leftover in (wf_tmp, lock_tmp, wf_backup, lock_backup):
-                if leftover is not None:
+                if leftover is None or leftover in retained_backups:
+                    continue
+                try:
                     leftover.unlink(missing_ok=True)
+                except OSError:
+                    if committed:
+                        logger.warning("Failed to remove temporary backup file '%s' after commit.", leftover.name)
 
     return {
         "name": safe_name,
@@ -1317,18 +1363,21 @@ def verify_lock(
                 )
             else:
                 live_runtime = _extract_runtime_summary(runtime_status) or {}
-                locked_version = locked_runtime.get("comfyui_version")
-                live_version = live_runtime.get("comfyui_version")
-                if locked_version is not None and live_version != locked_version:
-                    drifts.append(
-                        {
-                            "kind": "runtime_version_mismatch",
-                            "target": "comfyui_version",
-                            "expected": locked_version,
-                            "actual": live_version,
-                            "message": "ComfyUI server version differs from the locked runtime.",
-                        }
-                    )
+                for field in _RUNTIME_LOCK_FIELDS:
+                    locked_value = locked_runtime.get(field)
+                    if locked_value is None:
+                        continue
+                    live_value = live_runtime.get(field)
+                    if live_value != locked_value:
+                        drifts.append(
+                            {
+                                "kind": "runtime_version_mismatch",
+                                "target": field,
+                                "expected": locked_value,
+                                "actual": live_value,
+                                "message": f"ComfyUI runtime field '{field}' differs from the locked runtime.",
+                            }
+                        )
         else:
             unverified_checks.append("comfyui_runtime")
 
