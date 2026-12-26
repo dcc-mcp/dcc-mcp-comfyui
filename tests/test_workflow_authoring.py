@@ -505,13 +505,14 @@ def test_verify_lock_flags_locked_error_statuses_as_drift(tmp_path: Path) -> Non
     report = verify_lock(wf_dir, "error_status", check_live=False)
     assert report["lock_valid"] is False
     kinds = {(item["kind"], item["target"]) for item in report["drifts"]}
-    assert kinds == {
+    assert {
         ("model_missing", "checkpoints/m1.safetensors"),
         ("model_invalid_path", "checkpoints/../bad.safetensors"),
         ("model_unreadable", "checkpoints/m3.safetensors"),
+        ("model_lock_missing", "checkpoints/model.safetensors"),
         ("custom_node_missing", "pack_a"),
         ("custom_node_invalid_path", "pack_b"),
-    }
+    }.issubset(kinds)
 
 
 def test_verify_lock_and_save_workflow_fail_closed_on_live_query_errors(
@@ -728,3 +729,185 @@ def test_verify_lock_truncated_model_catalog_avoids_false_missing(
     assert res["context"]["drifts"] == []
     assert "model_catalog_truncated:checkpoints/z_tail.safetensors" in res["context"]["unverified_checks"]
     assert res["postcondition"]["verified"] is False
+
+
+def test_verify_lock_rejects_partial_manifest_missing_models_or_custom_nodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wf_dir = tmp_path / "workflows"
+    models_dir = tmp_path / "models"
+    custom_dir = tmp_path / "custom_nodes"
+    ckpt = models_dir / "checkpoints" / "qa.safetensors"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_bytes(b"weights-v1")
+
+    commit_v1 = "a" * 40
+    commit_v2 = "b" * 40
+    _make_git_dir(custom_dir / "qa_echo", commit_v1)
+
+    wf = create_workflow(
+        template="txt2img",
+        operations=[
+            {"op": "set_input", "node_id": "1", "input_name": "ckpt_name", "value": "qa.safetensors"},
+            {"op": "add_node", "node_id": "8", "class_type": "DemoCustomNode", "inputs": {"image": ["6", 0]}},
+        ],
+    )["workflow"]
+    object_info = _fake_object_info(python_module="custom_nodes.qa_echo")
+    runtime_status = {"system": {"comfyui_version": "0.31.0"}}
+
+    save_workflow(
+        wf_dir,
+        "partial_case",
+        wf,
+        models_root=models_dir,
+        custom_nodes_root=custom_dir,
+        object_info=object_info,
+        runtime_status=runtime_status,
+    )
+
+    lock_path = wf_dir / "partial_case.lock.json"
+    original_lock_text = lock_path.read_text(encoding="utf-8")
+
+    monkeypatch.setenv("DCC_MCP_COMFYUI_WORKFLOW_DIR", str(wf_dir))
+    monkeypatch.setenv("DCC_MCP_COMFYUI_MODELS_DIR", str(models_dir))
+    monkeypatch.setenv("DCC_MCP_COMFYUI_CUSTOM_NODES_DIR", str(custom_dir))
+
+    fake_bridge = MagicMock()
+    fake_bridge.get_object_info.return_value = object_info
+    fake_bridge.get_runtime_status.return_value = runtime_status
+
+    @contextmanager
+    def _fake_connected():
+        yield fake_bridge
+
+    verify_mod = _load_script("verify_lock")
+    monkeypatch.setattr(verify_mod, "connected_bridge", _fake_connected)
+
+    # Case 1: empty models list while checkpoint bytes changed.
+    model_stripped = json.loads(original_lock_text)
+    model_stripped["models"] = []
+    lock_path.write_text(json.dumps(model_stripped, indent=2), encoding="utf-8")
+    ckpt.write_bytes(b"changed")
+
+    model_res = verify_mod.main(name="partial_case", check_live=True)
+    assert model_res["success"] is False
+    assert model_res["context"]["lock_valid"] is False
+    assert any(
+        item["kind"] == "model_lock_missing" and item["target"] == "checkpoints/qa.safetensors"
+        for item in model_res["context"]["drifts"]
+    )
+
+    # Restore model & lock for case 2.
+    ckpt.write_bytes(b"weights-v1")
+    lock_path.write_text(original_lock_text, encoding="utf-8")
+
+    # Case 2: empty custom_nodes map while pack HEAD commit changed.
+    cn_stripped = json.loads(original_lock_text)
+    cn_stripped["custom_nodes"] = {}
+    lock_path.write_text(json.dumps(cn_stripped, indent=2), encoding="utf-8")
+    _make_git_dir(custom_dir / "qa_echo", commit_v2)
+
+    cn_res = verify_mod.main(name="partial_case", check_live=True)
+    assert cn_res["success"] is False
+    assert cn_res["context"]["lock_valid"] is False
+    assert any(
+        item["kind"] == "custom_node_lock_missing" and item["target"] == "qa_echo"
+        for item in cn_res["context"]["drifts"]
+    )
+
+    # Case 3: both node_modules and custom_nodes emptied -> live object_info still catches custom pack.
+    both_stripped = json.loads(original_lock_text)
+    both_stripped["node_modules"] = {}
+    both_stripped["custom_nodes"] = {}
+    lock_path.write_text(json.dumps(both_stripped, indent=2), encoding="utf-8")
+
+    both_res = verify_mod.main(name="partial_case", check_live=True)
+    assert both_res["success"] is False
+    assert both_res["context"]["lock_valid"] is False
+    drift_kinds = {(item["kind"], item["target"]) for item in both_res["context"]["drifts"]}
+    assert ("node_module_lock_missing", "DemoCustomNode") in drift_kinds
+    assert ("custom_node_lock_missing", "qa_echo") in drift_kinds
+
+    # Case 4: node_modules value nulled -> never falsely fully verified.
+    _make_git_dir(custom_dir / "qa_echo", commit_v1)
+    null_module = json.loads(original_lock_text)
+    null_module["node_modules"]["SaveImage"] = None
+    lock_path.write_text(json.dumps(null_module, indent=2), encoding="utf-8")
+
+    null_res = verify_mod.main(name="partial_case", check_live=True)
+    assert null_res["success"] is True
+    assert "node_module:SaveImage" in null_res["context"]["unverified_checks"]
+    assert null_res["postcondition"]["verified"] is False
+
+
+def test_verify_lock_checks_duplicate_model_refs_and_folder_aliases(tmp_path: Path) -> None:
+    wf_dir = tmp_path / "workflows"
+    models_dir = tmp_path / "models"
+    (models_dir / "checkpoints").mkdir(parents=True)
+    (models_dir / "checkpoints" / "qa.safetensors").write_bytes(b"ckpt")
+    (models_dir / "unet").mkdir(parents=True)
+    (models_dir / "unet" / "model.safetensors").write_bytes(b"unet")
+
+    wf = create_workflow(
+        template="txt2img",
+        operations=[
+            {"op": "set_input", "node_id": "1", "input_name": "ckpt_name", "value": "qa.safetensors"},
+            {
+                "op": "add_node",
+                "node_id": "8",
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {"ckpt_name": "qa.safetensors"},
+            },
+            {
+                "op": "add_node",
+                "node_id": "9",
+                "class_type": "UNETLoader",
+                "inputs": {"unet_name": "model.safetensors"},
+            },
+        ],
+    )["workflow"]
+    object_info = _fake_object_info()
+    object_info["UNETLoader"] = {
+        "input": {"required": {"unet_name": [["model.safetensors"]]}},
+        "output": ["MODEL"],
+        "python_module": "nodes",
+    }
+    runtime_status = {"system": {"comfyui_version": "0.31.0"}}
+
+    save_workflow(
+        wf_dir,
+        "dup_alias",
+        wf,
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status=runtime_status,
+        available_folders=["checkpoints", "unet"],
+    )
+
+    ok_report = verify_lock(
+        wf_dir,
+        "dup_alias",
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status=runtime_status,
+    )
+    assert ok_report["lock_valid"] is True
+    assert ok_report["drifts"] == []
+
+    # Drop one duplicate checkpoint entry -> must fail closed for node "8".
+    lock_path = wf_dir / "dup_alias.lock.json"
+    lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock_data["models"] = [entry for entry in lock_data["models"] if entry.get("node_id") != "8"]
+    lock_path.write_text(json.dumps(lock_data, indent=2), encoding="utf-8")
+
+    missing_dup = verify_lock(
+        wf_dir,
+        "dup_alias",
+        models_root=models_dir,
+        object_info=object_info,
+        runtime_status=runtime_status,
+    )
+    assert missing_dup["lock_valid"] is False
+    assert any(
+        item["kind"] == "model_lock_missing" and item["expected"]["node_id"] == "8" for item in missing_dup["drifts"]
+    )

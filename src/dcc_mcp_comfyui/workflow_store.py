@@ -580,6 +580,31 @@ def read_git_head_commit(repo_dir: Path) -> str | None:
     return None
 
 
+def _model_folders_match(expected_folder: str | None, locked_folder: str | None) -> bool:
+    if expected_folder is None:
+        return True
+    if not isinstance(locked_folder, str) or not locked_folder.strip():
+        return False
+    if locked_folder == expected_folder:
+        return True
+    if locked_folder in _FOLDER_ALIASES.get(expected_folder, ()):
+        return True
+    for canonical, aliases in _FOLDER_ALIASES.items():
+        if expected_folder in aliases and (locked_folder == canonical or locked_folder in aliases):
+            return True
+    return False
+
+
+def _model_lock_covers_ref(entry: Mapping[str, Any], ref: Mapping[str, Any]) -> bool:
+    return (
+        entry.get("node_id") == ref["node_id"]
+        and entry.get("class_type") == ref["class_type"]
+        and entry.get("input_name") == ref["input_name"]
+        and entry.get("name") == ref["name"]
+        and _model_folders_match(ref.get("model_folder"), entry.get("model_folder"))
+    )
+
+
 def _extract_custom_node_pack(python_module: str | None) -> str | None:
     if not isinstance(python_module, str):
         return None
@@ -1100,6 +1125,27 @@ def verify_lock(
     )
 
     locked_models = lock_data.get("models", [])
+    expected_model_refs = extract_model_references(workflow)
+    for ref in expected_model_refs:
+        if not any(_model_lock_covers_ref(entry, ref) for entry in locked_models):
+            target = f"{ref['model_folder']}/{ref['name']}" if ref.get("model_folder") else ref["name"]
+            drifts.append(
+                {
+                    "kind": "model_lock_missing",
+                    "target": target,
+                    "expected": {
+                        "node_id": ref["node_id"],
+                        "class_type": ref["class_type"],
+                        "input_name": ref["input_name"],
+                        "name": ref["name"],
+                    },
+                    "actual": None,
+                    "message": (
+                        f"Lock manifest is missing model reference '{ref['name']}' "
+                        f"for node '{ref['node_id']}' ({ref['class_type']}.{ref['input_name']})."
+                    ),
+                }
+            )
     for entry in locked_models:
         model_name = entry["name"]
         folder = entry.get("model_folder")
@@ -1191,7 +1237,27 @@ def verify_lock(
         else:
             unverified_checks.append(f"model_hash:{target}")
 
+    workflow_classes = sorted(
+        {
+            node["class_type"]
+            for node in workflow.values()
+            if isinstance(node, dict) and isinstance(node.get("class_type"), str) and node["class_type"].strip()
+        }
+    )
     locked_modules = lock_data.get("node_modules", {})
+    for class_type in workflow_classes:
+        if class_type not in locked_modules:
+            drifts.append(
+                {
+                    "kind": "node_module_lock_missing",
+                    "target": class_type,
+                    "expected": "python_module",
+                    "actual": None,
+                    "message": f"Lock manifest is missing python_module record for node class '{class_type}'.",
+                }
+            )
+        elif locked_modules[class_type] is None:
+            unverified_checks.append(f"node_module:{class_type}")
     if locked_modules:
         if check_live:
             if not isinstance(object_info, Mapping):
@@ -1267,6 +1333,28 @@ def verify_lock(
             unverified_checks.append("comfyui_runtime")
 
     locked_custom_nodes = lock_data.get("custom_nodes", {})
+    required_custom_packs: set[str] = set()
+    for class_type in workflow_classes:
+        pack = _extract_custom_node_pack(locked_modules.get(class_type))
+        if pack:
+            required_custom_packs.add(pack)
+        if check_live and isinstance(object_info, Mapping):
+            live_info = object_info.get(class_type)
+            if isinstance(live_info, Mapping):
+                live_pack = _extract_custom_node_pack(live_info.get("python_module"))
+                if live_pack:
+                    required_custom_packs.add(live_pack)
+    for pack in sorted(required_custom_packs):
+        if pack not in locked_custom_nodes:
+            drifts.append(
+                {
+                    "kind": "custom_node_lock_missing",
+                    "target": pack,
+                    "expected": "git_commit",
+                    "actual": None,
+                    "message": f"Lock manifest is missing provenance record for custom node pack '{pack}'.",
+                }
+            )
     for pack, info in sorted(locked_custom_nodes.items()):
         expected_commit = info.get("commit")
         status = info.get("status")

@@ -32,7 +32,7 @@ def main(
     custom_nodes_dir = resolve_comfyui_custom_nodes_dir()
 
     lock_data = load_lock_manifest(workflow_dir, name)
-    need_object_info = bool(lock_data.get("node_modules"))
+    need_object_info = True
     locked_runtime = lock_data.get("comfyui_runtime")
     need_runtime_status = isinstance(locked_runtime, dict) and any(
         locked_runtime.get(field) is not None for field in _RUNTIME_LOCK_FIELDS
