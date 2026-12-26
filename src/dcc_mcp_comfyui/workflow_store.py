@@ -8,7 +8,10 @@ import json
 import os
 import re
 import tempfile
+import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
@@ -37,6 +40,10 @@ _NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RUNTIME_LOCK_FIELDS = ("comfyui_version", "python_version", "pytorch_version")
+_VALID_MODEL_HASH_STATUSES = frozenset({"hashed", "unconfigured", "missing", "invalid_path", "unreadable"})
+_FAILED_MODEL_LOCK_STATUSES = frozenset({"missing", "invalid_path", "unreadable"})
+_VALID_CUSTOM_NODE_STATUSES = frozenset({"git_commit", "no_git", "unconfigured", "missing", "invalid_path"})
+_FAILED_CUSTOM_NODE_LOCK_STATUSES = frozenset({"missing", "invalid_path"})
 _SUPPORTED_TEMPLATES = frozenset({"txt2img"})
 _SUPPORTED_OPS = frozenset({"add_node", "remove_node", "set_input", "connect"})
 _LOCK_SUFFIX = ".lock.json"
@@ -159,18 +166,54 @@ def _read_bounded_json(path: Path, *, max_bytes: int, label: str) -> tuple[Any, 
     return parsed, raw
 
 
-def _atomic_write_bytes(target: Path, payload: bytes) -> None:
+def _write_temp_bytes(target: Path, payload: bytes) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp_name, target)
     except Exception:
-        Path(tmp_name).unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
+    return tmp_path
+
+
+@contextmanager
+def _workflow_write_lock(root: Path, name: str, *, timeout: float = 10.0) -> Iterator[None]:
+    """Acquire a cross-thread, cross-process advisory lock for one workflow name."""
+    root.mkdir(parents=True, exist_ok=True)
+    lock_filename = f".{name}.write.lock"
+    lock_file = _resolve_within_root(root, lock_filename, label=lock_filename)
+    with lock_file.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            deadline = time.monotonic() + timeout
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise WorkflowStoreError(f"timed out acquiring write lock for workflow '{name}'") from exc
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _check_shape_or_raise(workflow: Any) -> int:
@@ -818,25 +861,65 @@ def save_workflow(
             "lock": lock_manifest,
         }
 
-    root.mkdir(parents=True, exist_ok=True)
-    wf_existed = wf_path.exists()
-    _atomic_write_bytes(wf_path, workflow_bytes)
-    try:
-        _atomic_write_bytes(lock_path, lock_bytes)
-    except Exception:
-        if not wf_existed:
-            wf_path.unlink(missing_ok=True)
-        raise
+    with _workflow_write_lock(root, safe_name):
+        existed = wf_path.exists() or lock_path.exists()
+        if existed and not overwrite:
+            raise WorkflowStoreError(f"workflow '{safe_name}' already exists; set overwrite=true to replace it")
 
-    # Write-after-readback verification (fail closed if persisted bytes/hashes diverge).
-    read_wf, read_wf_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
-    read_lock, read_lock_raw = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
-    if _sha256_bytes(read_wf_raw) != lock_manifest["workflow_file_sha256"]:
-        raise WorkflowStoreError("write-after-readback failed: workflow file hash mismatch")
-    if not isinstance(read_wf, dict) or canonical_workflow_sha256(read_wf) != lock_manifest["workflow_sha256"]:
-        raise WorkflowStoreError("write-after-readback failed: canonical workflow hash mismatch")
-    if _sha256_bytes(read_lock_raw) != _sha256_bytes(lock_bytes) or read_lock != lock_manifest:
-        raise WorkflowStoreError("write-after-readback failed: lock manifest mismatch")
+        wf_tmp: Path | None = None
+        lock_tmp: Path | None = None
+        wf_backup: Path | None = None
+        lock_backup: Path | None = None
+        wf_replaced = False
+        lock_replaced = False
+        try:
+            wf_tmp = _write_temp_bytes(wf_path, workflow_bytes)
+            lock_tmp = _write_temp_bytes(lock_path, lock_bytes)
+            if wf_path.is_file():
+                wf_backup = _write_temp_bytes(wf_path, wf_path.read_bytes())
+            if lock_path.is_file():
+                lock_backup = _write_temp_bytes(lock_path, lock_path.read_bytes())
+
+            os.replace(wf_tmp, wf_path)
+            wf_tmp = None
+            wf_replaced = True
+            os.replace(lock_tmp, lock_path)
+            lock_tmp = None
+            lock_replaced = True
+
+            # Write-after-readback verification (fail closed if persisted bytes/hashes diverge).
+            read_wf, read_wf_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
+            read_lock, read_lock_raw = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
+            if _sha256_bytes(read_wf_raw) != lock_manifest["workflow_file_sha256"]:
+                raise WorkflowStoreError("write-after-readback failed: workflow file hash mismatch")
+            if not isinstance(read_wf, dict) or canonical_workflow_sha256(read_wf) != lock_manifest["workflow_sha256"]:
+                raise WorkflowStoreError("write-after-readback failed: canonical workflow hash mismatch")
+            if _sha256_bytes(read_lock_raw) != _sha256_bytes(lock_bytes) or read_lock != lock_manifest:
+                raise WorkflowStoreError("write-after-readback failed: lock manifest mismatch")
+        except Exception:
+            if lock_replaced:
+                try:
+                    if lock_backup is not None:
+                        os.replace(lock_backup, lock_path)
+                        lock_backup = None
+                    else:
+                        lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if wf_replaced:
+                try:
+                    if wf_backup is not None:
+                        os.replace(wf_backup, wf_path)
+                        wf_backup = None
+                    else:
+                        wf_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        finally:
+            for leftover in (wf_tmp, lock_tmp, wf_backup, lock_backup):
+                if leftover is not None:
+                    leftover.unlink(missing_ok=True)
 
     return {
         "name": safe_name,
@@ -860,7 +943,96 @@ def _validate_lock_schema(lock_data: Any, lock_filename: str) -> dict[str, Any]:
         value = lock_data.get(field)
         if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
             raise WorkflowStoreError(f"{lock_filename} has invalid '{field}'")
+
+    if "comfyui_runtime" in lock_data and lock_data["comfyui_runtime"] is not None:
+        runtime = lock_data["comfyui_runtime"]
+        if not isinstance(runtime, dict):
+            raise WorkflowStoreError(f"{lock_filename} field 'comfyui_runtime' must be an object or null")
+        for field in _RUNTIME_LOCK_FIELDS:
+            if field in runtime and runtime[field] is not None:
+                if not isinstance(runtime[field], str) or not runtime[field].strip():
+                    raise WorkflowStoreError(
+                        f"{lock_filename} field 'comfyui_runtime.{field}' must be a non-empty string or null"
+                    )
+
+    if "node_modules" in lock_data:
+        node_modules = lock_data["node_modules"]
+        if not isinstance(node_modules, dict):
+            raise WorkflowStoreError(f"{lock_filename} field 'node_modules' must be an object")
+        for class_type, module_name in node_modules.items():
+            if not isinstance(class_type, str) or not class_type.strip():
+                raise WorkflowStoreError(f"{lock_filename} field 'node_modules' contains an invalid node class name")
+            if module_name is not None and (not isinstance(module_name, str) or not module_name.strip()):
+                raise WorkflowStoreError(
+                    f"{lock_filename} field 'node_modules[{class_type!r}]' must be a non-empty string or null"
+                )
+
+    if "custom_nodes" in lock_data:
+        custom_nodes = lock_data["custom_nodes"]
+        if not isinstance(custom_nodes, dict):
+            raise WorkflowStoreError(f"{lock_filename} field 'custom_nodes' must be an object")
+        for pack, info in custom_nodes.items():
+            if not isinstance(pack, str) or not pack.strip():
+                raise WorkflowStoreError(f"{lock_filename} field 'custom_nodes' contains an invalid pack name")
+            if not isinstance(info, dict):
+                raise WorkflowStoreError(f"{lock_filename} field 'custom_nodes[{pack!r}]' must be an object")
+            commit = info.get("commit")
+            if commit is not None and (not isinstance(commit, str) or not _HEX_SHA_RE.fullmatch(commit)):
+                raise WorkflowStoreError(f"{lock_filename} field 'custom_nodes[{pack!r}].commit' is invalid")
+            status = info.get("status")
+            if status is not None and (not isinstance(status, str) or status not in _VALID_CUSTOM_NODE_STATUSES):
+                raise WorkflowStoreError(f"{lock_filename} field 'custom_nodes[{pack!r}].status' is invalid")
+            if status == "git_commit" and commit is None:
+                raise WorkflowStoreError(
+                    f"{lock_filename} field 'custom_nodes[{pack!r}]' marks git_commit without a commit hash"
+                )
+
+    if "models" in lock_data:
+        models = lock_data["models"]
+        if not isinstance(models, list):
+            raise WorkflowStoreError(f"{lock_filename} field 'models' must be a list")
+        for index, entry in enumerate(models):
+            if not isinstance(entry, dict):
+                raise WorkflowStoreError(f"{lock_filename} field 'models[{index}]' must be an object")
+            model_name = entry.get("name")
+            if not isinstance(model_name, str) or not model_name.strip():
+                raise WorkflowStoreError(f"{lock_filename} field 'models[{index}].name' must be a non-empty string")
+            folder = entry.get("model_folder")
+            if folder is not None and (not isinstance(folder, str) or not folder.strip()):
+                raise WorkflowStoreError(
+                    f"{lock_filename} field 'models[{index}].model_folder' must be a non-empty string or null"
+                )
+            sha = entry.get("sha256")
+            if sha is not None and (not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha)):
+                raise WorkflowStoreError(f"{lock_filename} field 'models[{index}].sha256' is invalid")
+            size_bytes = entry.get("size_bytes")
+            if size_bytes is not None and (
+                isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0
+            ):
+                raise WorkflowStoreError(
+                    f"{lock_filename} field 'models[{index}].size_bytes' must be a non-negative integer or null"
+                )
+            hash_status = entry.get("hash_status")
+            if hash_status is not None and (
+                not isinstance(hash_status, str) or hash_status not in _VALID_MODEL_HASH_STATUSES
+            ):
+                raise WorkflowStoreError(f"{lock_filename} field 'models[{index}].hash_status' is invalid")
+            if hash_status == "hashed" and sha is None:
+                raise WorkflowStoreError(
+                    f"{lock_filename} field 'models[{index}]' marks hashed without a sha256 digest"
+                )
+
     return lock_data
+
+
+def load_lock_manifest(workflow_root: str | Path, name: str) -> dict[str, Any]:
+    """Read and strictly validate one saved workflow lock manifest."""
+    safe_name = validate_workflow_name(name)
+    root = _resolve_root_dir(workflow_root, must_exist=True, label="workflow_root")
+    lock_filename = f"{safe_name}{_LOCK_SUFFIX}"
+    lock_path = _resolve_within_root(root, lock_filename, label=lock_filename)
+    raw_lock, _ = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
+    return _validate_lock_schema(raw_lock, lock_filename)
 
 
 def verify_lock(
@@ -872,6 +1044,7 @@ def verify_lock(
     object_info: Mapping[str, Any] | None = None,
     runtime_status: Mapping[str, Any] | None = None,
     folder_models: Mapping[str, Sequence[str]] | None = None,
+    truncated_folders: Sequence[str] | set[str] | frozenset[str] | None = None,
     check_live: bool = True,
 ) -> dict[str, Any]:
     """Verify a saved workflow and its provenance lock; fails closed on missing files or drift."""
@@ -889,6 +1062,7 @@ def verify_lock(
 
     drifts: list[dict[str, Any]] = []
     unverified_checks: list[str] = []
+    truncated_folder_set = set(truncated_folders or ())
 
     actual_file_sha = _sha256_bytes(workflow_raw)
     expected_file_sha = lock_data["workflow_file_sha256"]
@@ -926,182 +1100,238 @@ def verify_lock(
     )
 
     locked_models = lock_data.get("models", [])
-    if isinstance(locked_models, list):
-        for entry in locked_models:
-            if not isinstance(entry, dict):
-                continue
-            model_name = entry.get("name")
-            folder = entry.get("model_folder")
-            expected_hash = entry.get("sha256")
-            target = f"{folder}/{model_name}" if folder else str(model_name)
-            if isinstance(expected_hash, str) and _SHA256_RE.fullmatch(expected_hash):
-                if resolved_models is None:
-                    drifts.append(
-                        {
-                            "kind": "model_unconfigured",
-                            "target": target,
-                            "expected": expected_hash,
-                            "actual": None,
-                            "message": "Locked model hash cannot be verified because models dir is not configured.",
-                        }
-                    )
-                    continue
-                located, locate_status = _locate_model_file(resolved_models, folder, str(model_name))
-                if located is None:
-                    drifts.append(
-                        {
-                            "kind": "model_invalid_path" if locate_status == "invalid_path" else "model_missing",
-                            "target": target,
-                            "expected": expected_hash,
-                            "actual": None,
-                            "message": f"Locked model is {locate_status.replace('_', ' ')}.",
-                        }
-                    )
-                    continue
-                try:
-                    actual_hash, _ = sha256_file(located)
-                except (OSError, WorkflowStoreError) as exc:
-                    drifts.append(
-                        {
-                            "kind": "model_unreadable",
-                            "target": target,
-                            "expected": expected_hash,
-                            "actual": None,
-                            "message": f"Locked model could not be hashed: {type(exc).__name__}.",
-                        }
-                    )
-                    continue
-                if actual_hash != expected_hash:
-                    drifts.append(
-                        {
-                            "kind": "model_hash_mismatch",
-                            "target": target,
-                            "expected": expected_hash,
-                            "actual": actual_hash,
-                            "message": "Model file SHA-256 differs from the locked hash.",
-                        }
-                    )
-            else:
-                if check_live and isinstance(folder_models, Mapping) and folder in folder_models:
-                    if model_name not in folder_models[folder]:
-                        drifts.append(
-                            {
-                                "kind": "model_missing",
-                                "target": target,
-                                "expected": model_name,
-                                "actual": None,
-                                "message": "Model is no longer present in the live ComfyUI model catalog.",
-                            }
-                        )
-                else:
-                    unverified_checks.append(f"model_hash:{target}")
-
-    locked_modules = lock_data.get("node_modules", {})
-    if check_live and isinstance(object_info, Mapping) and isinstance(locked_modules, dict):
-        for class_type, expected_module in sorted(locked_modules.items()):
-            live_info = object_info.get(class_type)
-            if not isinstance(live_info, Mapping):
+    for entry in locked_models:
+        model_name = entry["name"]
+        folder = entry.get("model_folder")
+        expected_hash = entry.get("sha256")
+        hash_status = entry.get("hash_status")
+        target = f"{folder}/{model_name}" if folder else model_name
+        if isinstance(expected_hash, str):
+            if resolved_models is None:
                 drifts.append(
                     {
-                        "kind": "node_missing",
-                        "target": class_type,
-                        "expected": expected_module,
+                        "kind": "model_unconfigured",
+                        "target": target,
+                        "expected": expected_hash,
                         "actual": None,
-                        "message": f"Node class '{class_type}' is no longer available in ComfyUI.",
+                        "message": "Locked model hash cannot be verified because models dir is not configured.",
                     }
                 )
                 continue
-            live_module = live_info.get("python_module")
-            live_mod_str = live_module if isinstance(live_module, str) and live_module.strip() else None
-            if expected_module is not None and live_mod_str != expected_module:
+            located, locate_status = _locate_model_file(resolved_models, folder, model_name)
+            if located is None:
                 drifts.append(
                     {
-                        "kind": "node_module_mismatch",
-                        "target": class_type,
-                        "expected": expected_module,
-                        "actual": live_mod_str,
-                        "message": f"Node class '{class_type}' changed python_module.",
+                        "kind": "model_invalid_path" if locate_status == "invalid_path" else "model_missing",
+                        "target": target,
+                        "expected": expected_hash,
+                        "actual": None,
+                        "message": f"Locked model is {locate_status.replace('_', ' ')}.",
                     }
                 )
-    elif locked_modules and not check_live:
-        unverified_checks.append("node_modules")
-
-    locked_runtime = lock_data.get("comfyui_runtime")
-    if check_live and isinstance(runtime_status, Mapping) and isinstance(locked_runtime, Mapping):
-        live_runtime = _extract_runtime_summary(runtime_status) or {}
-        locked_version = locked_runtime.get("comfyui_version")
-        live_version = live_runtime.get("comfyui_version")
-        if locked_version is not None and live_version != locked_version:
+                continue
+            try:
+                actual_hash, _ = sha256_file(located)
+            except (OSError, WorkflowStoreError) as exc:
+                drifts.append(
+                    {
+                        "kind": "model_unreadable",
+                        "target": target,
+                        "expected": expected_hash,
+                        "actual": None,
+                        "message": f"Locked model could not be hashed: {type(exc).__name__}.",
+                    }
+                )
+                continue
+            if actual_hash != expected_hash:
+                drifts.append(
+                    {
+                        "kind": "model_hash_mismatch",
+                        "target": target,
+                        "expected": expected_hash,
+                        "actual": actual_hash,
+                        "message": "Model file SHA-256 differs from the locked hash.",
+                    }
+                )
+        elif hash_status in _FAILED_MODEL_LOCK_STATUSES:
             drifts.append(
                 {
-                    "kind": "runtime_version_mismatch",
-                    "target": "comfyui_version",
-                    "expected": locked_version,
-                    "actual": live_version,
-                    "message": "ComfyUI server version differs from the locked runtime.",
+                    "kind": f"model_{hash_status}",
+                    "target": target,
+                    "expected": "hashed",
+                    "actual": None,
+                    "message": f"Lock recorded model provenance status as '{hash_status}'.",
                 }
             )
-    elif isinstance(locked_runtime, Mapping) and not check_live:
-        unverified_checks.append("comfyui_runtime")
+        elif check_live:
+            live_models = folder_models.get(folder) if (folder and isinstance(folder_models, Mapping)) else None
+            if not isinstance(live_models, Sequence) or isinstance(live_models, (str, bytes)):
+                drifts.append(
+                    {
+                        "kind": "model_catalog_unavailable",
+                        "target": target,
+                        "expected": model_name,
+                        "actual": None,
+                        "message": "Live ComfyUI model catalog could not be queried to verify this unhashed model.",
+                    }
+                )
+            elif model_name not in live_models:
+                if folder in truncated_folder_set:
+                    unverified_checks.append(f"model_catalog_truncated:{target}")
+                else:
+                    drifts.append(
+                        {
+                            "kind": "model_missing",
+                            "target": target,
+                            "expected": model_name,
+                            "actual": None,
+                            "message": "Model is no longer present in the live ComfyUI model catalog.",
+                        }
+                    )
+        else:
+            unverified_checks.append(f"model_hash:{target}")
+
+    locked_modules = lock_data.get("node_modules", {})
+    if locked_modules:
+        if check_live:
+            if not isinstance(object_info, Mapping):
+                drifts.append(
+                    {
+                        "kind": "node_catalog_unavailable",
+                        "target": "node_modules",
+                        "expected": sorted(locked_modules),
+                        "actual": None,
+                        "message": "Live ComfyUI object_info is unavailable to verify locked node modules.",
+                    }
+                )
+            else:
+                for class_type, expected_module in sorted(locked_modules.items()):
+                    live_info = object_info.get(class_type)
+                    if not isinstance(live_info, Mapping):
+                        drifts.append(
+                            {
+                                "kind": "node_missing",
+                                "target": class_type,
+                                "expected": expected_module,
+                                "actual": None,
+                                "message": f"Node class '{class_type}' is no longer available in ComfyUI.",
+                            }
+                        )
+                        continue
+                    live_module = live_info.get("python_module")
+                    live_mod_str = live_module if isinstance(live_module, str) and live_module.strip() else None
+                    if expected_module is not None and live_mod_str != expected_module:
+                        drifts.append(
+                            {
+                                "kind": "node_module_mismatch",
+                                "target": class_type,
+                                "expected": expected_module,
+                                "actual": live_mod_str,
+                                "message": f"Node class '{class_type}' changed python_module.",
+                            }
+                        )
+        else:
+            unverified_checks.append("node_modules")
+
+    locked_runtime = lock_data.get("comfyui_runtime")
+    has_locked_runtime = isinstance(locked_runtime, Mapping) and any(
+        locked_runtime.get(field) is not None for field in _RUNTIME_LOCK_FIELDS
+    )
+    if has_locked_runtime:
+        if check_live:
+            if not isinstance(runtime_status, Mapping):
+                drifts.append(
+                    {
+                        "kind": "runtime_status_unavailable",
+                        "target": "comfyui_runtime",
+                        "expected": dict(locked_runtime),
+                        "actual": None,
+                        "message": "Live ComfyUI runtime status is unavailable to verify the locked runtime.",
+                    }
+                )
+            else:
+                live_runtime = _extract_runtime_summary(runtime_status) or {}
+                locked_version = locked_runtime.get("comfyui_version")
+                live_version = live_runtime.get("comfyui_version")
+                if locked_version is not None and live_version != locked_version:
+                    drifts.append(
+                        {
+                            "kind": "runtime_version_mismatch",
+                            "target": "comfyui_version",
+                            "expected": locked_version,
+                            "actual": live_version,
+                            "message": "ComfyUI server version differs from the locked runtime.",
+                        }
+                    )
+        else:
+            unverified_checks.append("comfyui_runtime")
 
     locked_custom_nodes = lock_data.get("custom_nodes", {})
-    if isinstance(locked_custom_nodes, dict):
-        for pack, info in sorted(locked_custom_nodes.items()):
-            if not isinstance(info, dict):
+    for pack, info in sorted(locked_custom_nodes.items()):
+        expected_commit = info.get("commit")
+        status = info.get("status")
+        if isinstance(expected_commit, str):
+            if resolved_custom_nodes is None:
+                drifts.append(
+                    {
+                        "kind": "custom_node_unconfigured",
+                        "target": pack,
+                        "expected": expected_commit,
+                        "actual": None,
+                        "message": (
+                            "Locked custom node commit cannot be verified because custom_nodes dir is not configured."
+                        ),
+                    }
+                )
                 continue
-            expected_commit = info.get("commit")
-            if isinstance(expected_commit, str) and _HEX_SHA_RE.fullmatch(expected_commit):
-                if resolved_custom_nodes is None:
-                    drifts.append(
-                        {
-                            "kind": "custom_node_unconfigured",
-                            "target": pack,
-                            "expected": expected_commit,
-                            "actual": None,
-                            "message": (
-                                "Locked custom node commit cannot be verified because custom_nodes dir is not configured."
-                            ),
-                        }
-                    )
-                    continue
-                pack_dir = (resolved_custom_nodes / pack).resolve(strict=False)
-                try:
-                    pack_dir.relative_to(resolved_custom_nodes)
-                except ValueError:
-                    drifts.append(
-                        {
-                            "kind": "custom_node_invalid_path",
-                            "target": pack,
-                            "expected": expected_commit,
-                            "actual": None,
-                            "message": "Custom node pack name escapes configured root.",
-                        }
-                    )
-                    continue
-                if not pack_dir.is_dir():
-                    drifts.append(
-                        {
-                            "kind": "custom_node_missing",
-                            "target": pack,
-                            "expected": expected_commit,
-                            "actual": None,
-                            "message": f"Custom node pack '{pack}' is missing.",
-                        }
-                    )
-                    continue
-                actual_commit = read_git_head_commit(pack_dir)
-                if actual_commit != expected_commit:
-                    drifts.append(
-                        {
-                            "kind": "custom_node_commit_mismatch",
-                            "target": pack,
-                            "expected": expected_commit,
-                            "actual": actual_commit,
-                            "message": f"Custom node pack '{pack}' git HEAD commit drifted.",
-                        }
-                    )
-            elif info.get("status") == "unconfigured":
-                unverified_checks.append(f"custom_node_commit:{pack}")
+            pack_dir = (resolved_custom_nodes / pack).resolve(strict=False)
+            try:
+                pack_dir.relative_to(resolved_custom_nodes)
+            except ValueError:
+                drifts.append(
+                    {
+                        "kind": "custom_node_invalid_path",
+                        "target": pack,
+                        "expected": expected_commit,
+                        "actual": None,
+                        "message": "Custom node pack name escapes configured root.",
+                    }
+                )
+                continue
+            if not pack_dir.is_dir():
+                drifts.append(
+                    {
+                        "kind": "custom_node_missing",
+                        "target": pack,
+                        "expected": expected_commit,
+                        "actual": None,
+                        "message": f"Custom node pack '{pack}' is missing.",
+                    }
+                )
+                continue
+            actual_commit = read_git_head_commit(pack_dir)
+            if actual_commit != expected_commit:
+                drifts.append(
+                    {
+                        "kind": "custom_node_commit_mismatch",
+                        "target": pack,
+                        "expected": expected_commit,
+                        "actual": actual_commit,
+                        "message": f"Custom node pack '{pack}' git HEAD commit drifted.",
+                    }
+                )
+        elif status in _FAILED_CUSTOM_NODE_LOCK_STATUSES:
+            drifts.append(
+                {
+                    "kind": f"custom_node_{status}",
+                    "target": pack,
+                    "expected": "git_commit",
+                    "actual": None,
+                    "message": f"Lock recorded custom node '{pack}' provenance status as '{status}'.",
+                }
+            )
+        elif status in {"unconfigured", "no_git", None}:
+            unverified_checks.append(f"custom_node_commit:{pack}")
 
     return {
         "lock_valid": len(drifts) == 0,

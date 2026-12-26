@@ -446,3 +446,285 @@ def test_workflow_skill_scripts_roundtrip_and_fail_closed(tmp_path: Path, monkey
     assert failed["success"] is False
     assert failed["context"]["lock_valid"] is False
     assert failed["context"]["drifts"]
+
+
+# -- review regression tests --
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("models", "not-a-list"),
+        ("models", [{}]),
+        ("models", [{"name": "a.safetensors", "sha256": "not-hex"}]),
+        ("models", [{"name": "a.safetensors", "sha256": None, "hash_status": "hashed"}]),
+        ("models", [{"name": "a.safetensors", "sha256": None, "hash_status": "bogus"}]),
+        ("models", [{"name": "a.safetensors", "size_bytes": True}]),
+        ("node_modules", ["not-a-dict"]),
+        ("node_modules", {"KSampler": 123}),
+        ("custom_nodes", "not-a-dict"),
+        ("custom_nodes", {"demo_pack": "not-a-dict"}),
+        ("custom_nodes", {"demo_pack": {"commit": "short", "status": "git_commit"}}),
+        ("custom_nodes", {"demo_pack": {"commit": None, "status": "git_commit"}}),
+        ("comfyui_runtime", "0.31.0"),
+        ("comfyui_runtime", {"comfyui_version": 31}),
+    ],
+)
+def test_verify_lock_rejects_malformed_schema_fields(tmp_path: Path, field: str, value: object) -> None:
+    wf_dir = tmp_path / "workflows"
+    wf = create_workflow(template="txt2img")["workflow"]
+    save_workflow(wf_dir, "schema_case", wf)
+
+    lock_path = wf_dir / "schema_case.lock.json"
+    lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock_data[field] = value
+    lock_path.write_text(json.dumps(lock_data, indent=2), encoding="utf-8")
+
+    with pytest.raises(WorkflowStoreError):
+        verify_lock(wf_dir, "schema_case", check_live=False)
+
+
+def test_verify_lock_flags_locked_error_statuses_as_drift(tmp_path: Path) -> None:
+    wf_dir = tmp_path / "workflows"
+    wf = create_workflow(template="txt2img")["workflow"]
+    save_workflow(wf_dir, "error_status", wf)
+
+    lock_path = wf_dir / "error_status.lock.json"
+    lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock_data["models"] = [
+        {"name": "m1.safetensors", "model_folder": "checkpoints", "sha256": None, "hash_status": "missing"},
+        {"name": "../bad.safetensors", "model_folder": "checkpoints", "sha256": None, "hash_status": "invalid_path"},
+        {"name": "m3.safetensors", "model_folder": "checkpoints", "sha256": None, "hash_status": "unreadable"},
+    ]
+    lock_data["custom_nodes"] = {
+        "pack_a": {"commit": None, "status": "missing"},
+        "pack_b": {"commit": None, "status": "invalid_path"},
+    }
+    lock_path.write_text(json.dumps(lock_data, indent=2), encoding="utf-8")
+
+    report = verify_lock(wf_dir, "error_status", check_live=False)
+    assert report["lock_valid"] is False
+    kinds = {(item["kind"], item["target"]) for item in report["drifts"]}
+    assert kinds == {
+        ("model_missing", "checkpoints/m1.safetensors"),
+        ("model_invalid_path", "checkpoints/../bad.safetensors"),
+        ("model_unreadable", "checkpoints/m3.safetensors"),
+        ("custom_node_missing", "pack_a"),
+        ("custom_node_invalid_path", "pack_b"),
+    }
+
+
+def test_verify_lock_and_save_workflow_fail_closed_on_live_query_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dcc_mcp_comfyui.bridge import ComfyUINotAvailableError
+
+    wf_dir = tmp_path / "workflows"
+    monkeypatch.setenv("DCC_MCP_COMFYUI_WORKFLOW_DIR", str(wf_dir))
+    wf = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "1", "input_name": "ckpt_name", "value": "base.safetensors"}],
+    )["workflow"]
+    save_workflow(
+        wf_dir,
+        "live_required",
+        wf,
+        object_info=_fake_object_info(),
+        runtime_status={"system": {"comfyui_version": "0.31.0"}},
+    )
+
+    # Direct store call fails closed when required live payloads are None.
+    direct = verify_lock(wf_dir, "live_required", check_live=True)
+    assert direct["lock_valid"] is False
+    assert {item["kind"] for item in direct["drifts"]} == {
+        "model_catalog_unavailable",
+        "node_catalog_unavailable",
+        "runtime_status_unavailable",
+    }
+
+    failing_bridge = MagicMock()
+    failing_bridge.get_object_info.side_effect = ComfyUINotAvailableError("down")
+    failing_bridge.get_runtime_status.side_effect = ComfyUINotAvailableError("down")
+    failing_bridge.list_models.side_effect = ComfyUINotAvailableError("down")
+
+    @contextmanager
+    def _fake_connected():
+        yield failing_bridge
+
+    verify_mod = _load_script("verify_lock")
+    monkeypatch.setattr(verify_mod, "connected_bridge", _fake_connected)
+    verify_res = verify_mod.main(name="live_required", check_live=True)
+    assert verify_res["success"] is False
+    assert verify_res["context"]["lock_valid"] is False
+    assert {item["kind"] for item in verify_res["context"]["drifts"]} == {
+        "model_catalog_unavailable",
+        "node_catalog_unavailable",
+        "runtime_status_unavailable",
+    }
+
+    # save_workflow with query_live=True must not swallow runtime status failure.
+    save_bridge = MagicMock()
+    save_bridge.get_object_info.return_value = _fake_object_info()
+    save_bridge.get_runtime_status.side_effect = ComfyUINotAvailableError("stats down")
+
+    @contextmanager
+    def _fake_save_connected():
+        yield save_bridge
+
+    save_mod = _load_script("save_workflow")
+    monkeypatch.setattr(save_mod, "connected_bridge", _fake_save_connected)
+    save_res = save_mod.main(name="unsaved_live", workflow=wf, query_live=True)
+    assert save_res["success"] is False
+    assert not (wf_dir / "unsaved_live.json").exists()
+    assert not (wf_dir / "unsaved_live.lock.json").exists()
+
+
+def test_save_workflow_rollback_preserves_original_on_lock_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    wf_dir = tmp_path / "workflows"
+    wf_v1 = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "2", "input_name": "width", "value": 512}],
+    )["workflow"]
+    wf_v2 = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "2", "input_name": "width", "value": 768}],
+    )["workflow"]
+    save_workflow(wf_dir, "rollback_demo", wf_v1)
+
+    wf_path = wf_dir / "rollback_demo.json"
+    lock_path = wf_dir / "rollback_demo.lock.json"
+    orig_wf_bytes = wf_path.read_bytes()
+    orig_lock_bytes = lock_path.read_bytes()
+
+    real_replace = os.replace
+
+    def _fail_lock_replace(src, dst):
+        if Path(dst) == lock_path:
+            raise OSError("simulated lock commit failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_lock_replace)
+
+    with pytest.raises(OSError, match="simulated lock commit failure"):
+        save_workflow(wf_dir, "rollback_demo", wf_v2, overwrite=True)
+
+    assert wf_path.read_bytes() == orig_wf_bytes
+    assert lock_path.read_bytes() == orig_lock_bytes
+    assert not list(wf_dir.glob("*.tmp"))
+
+    # First-time save failure must leave neither workflow nor lock behind.
+    new_lock_path = wf_dir / "brand_new.lock.json"
+
+    def _fail_new_lock_replace(src, dst):
+        if Path(dst) == new_lock_path:
+            raise OSError("simulated new lock failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_new_lock_replace)
+    with pytest.raises(OSError, match="simulated new lock failure"):
+        save_workflow(wf_dir, "brand_new", wf_v1)
+
+    assert not (wf_dir / "brand_new.json").exists()
+    assert not new_lock_path.exists()
+    assert not list(wf_dir.glob("*.tmp"))
+
+
+def test_save_workflow_overwrite_false_concurrent_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    wf_dir = tmp_path / "workflows"
+    wf_a = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "2", "input_name": "width", "value": 512}],
+    )["workflow"]
+    wf_b = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "2", "input_name": "width", "value": 640}],
+    )["workflow"]
+
+    barrier = threading.Barrier(2, timeout=5)
+    real_build = store_mod.build_lock_manifest
+
+    def _synced_build(**kwargs):
+        manifest = real_build(**kwargs)
+        barrier.wait()
+        return manifest
+
+    monkeypatch.setattr(store_mod, "build_lock_manifest", _synced_build)
+
+    outcomes: list[tuple[str, object]] = []
+    outcomes_lock = threading.Lock()
+
+    def _worker(label: str, graph: dict) -> None:
+        try:
+            res = save_workflow(wf_dir, "race_demo", graph, overwrite=False)
+            with outcomes_lock:
+                outcomes.append(("ok", (label, res["lock"]["workflow_sha256"])))
+        except WorkflowStoreError as exc:
+            with outcomes_lock:
+                outcomes.append(("err", str(exc)))
+
+    t1 = threading.Thread(target=_worker, args=("a", wf_a))
+    t2 = threading.Thread(target=_worker, args=("b", wf_b))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert len(outcomes) == 2
+    oks = [item for item in outcomes if item[0] == "ok"]
+    errs = [item for item in outcomes if item[0] == "err"]
+    assert len(oks) == 1
+    assert len(errs) == 1
+    assert "already exists" in str(errs[0][1])
+
+    loaded = get_workflow(wf_dir, "race_demo")
+    assert loaded["workflow_sha256"] == oks[0][1][1]
+    assert loaded["lock"]["workflow_sha256"] == oks[0][1][1]
+
+
+def test_verify_lock_truncated_model_catalog_avoids_false_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dcc_mcp_comfyui.bridge import MAX_CATALOG_ITEMS
+
+    wf_dir = tmp_path / "workflows"
+    monkeypatch.setenv("DCC_MCP_COMFYUI_WORKFLOW_DIR", str(wf_dir))
+    wf = create_workflow(
+        template="txt2img",
+        operations=[{"op": "set_input", "node_id": "1", "input_name": "ckpt_name", "value": "z_tail.safetensors"}],
+    )["workflow"]
+    save_workflow(
+        wf_dir,
+        "large_catalog",
+        wf,
+        object_info=_fake_object_info(),
+        runtime_status={"system": {"comfyui_version": "0.31.0"}},
+    )
+
+    fake_bridge = MagicMock()
+    fake_bridge.get_object_info.return_value = _fake_object_info()
+    fake_bridge.get_runtime_status.return_value = {"system": {"comfyui_version": "0.31.0"}}
+    fake_bridge.list_models.return_value = [f"model_{i:05d}.safetensors" for i in range(MAX_CATALOG_ITEMS)]
+
+    @contextmanager
+    def _fake_connected():
+        yield fake_bridge
+
+    verify_mod = _load_script("verify_lock")
+    monkeypatch.setattr(verify_mod, "connected_bridge", _fake_connected)
+
+    res = verify_mod.main(name="large_catalog", check_live=True)
+    assert fake_bridge.list_model_folders.call_count == 0
+    fake_bridge.list_models.assert_called_once_with("checkpoints", limit=MAX_CATALOG_ITEMS)
+    assert res["success"] is True
+    assert res["context"]["lock_valid"] is True
+    assert res["context"]["drifts"] == []
+    assert "model_catalog_truncated:checkpoints/z_tail.safetensors" in res["context"]["unverified_checks"]
+    assert res["postcondition"]["verified"] is False

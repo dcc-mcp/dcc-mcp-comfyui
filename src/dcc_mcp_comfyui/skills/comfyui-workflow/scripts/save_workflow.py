@@ -35,10 +35,7 @@ def main(
     if query_live:
         with connected_bridge() as bridge:
             object_info = bridge.get_object_info()
-            try:
-                runtime_status = bridge.get_runtime_status()
-            except (ComfyUIWorkflowError, ComfyUINotAvailableError, httpx.HTTPError, OSError):
-                runtime_status = None
+            runtime_status = bridge.get_runtime_status()
             try:
                 available_folders = bridge.list_model_folders()
             except (ComfyUIWorkflowError, ComfyUINotAvailableError, httpx.HTTPError, OSError):
