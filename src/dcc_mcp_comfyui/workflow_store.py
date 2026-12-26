@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import time
 from collections import Counter
@@ -167,6 +168,80 @@ def _read_bounded_json(path: Path, *, max_bytes: int, label: str) -> tuple[Any, 
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WorkflowStoreError(f"{label} is not valid UTF-8 JSON") from exc
     return parsed, raw
+
+
+def _read_existing_file_nofollow(path: Path, *, max_bytes: int, label: str) -> bytes | None:
+    """Read an existing regular file without following symlinks, bounded to max_bytes."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        generic_read = 0x80000000
+        file_share_all = 0x00000001 | 0x00000002 | 0x00000004
+        open_existing = 3
+        file_flag_open_reparse_point = 0x00200000
+        error_file_not_found = 2
+        error_path_not_found = 3
+        invalid_handle_value = ctypes.c_void_p(-1).value
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel32.CreateFileW
+        create_file.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        create_file.restype = ctypes.c_void_p
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+
+        handle = create_file(
+            os.fspath(path),
+            generic_read,
+            file_share_all,
+            None,
+            open_existing,
+            file_flag_open_reparse_point,
+            None,
+        )
+        if handle == invalid_handle_value:
+            err = ctypes.get_last_error()
+            if err in (error_file_not_found, error_path_not_found):
+                return None
+            raise WorkflowStoreError(f"failed to open existing {label} safely (winerror {err})")
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except Exception:
+            close_handle(handle)
+            raise
+    else:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(os.fspath(path), flags)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise WorkflowStoreError(f"{label} must not be a symlink") from exc
+            raise WorkflowStoreError(f"failed to open existing {label} safely") from exc
+
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x00000400):
+            raise WorkflowStoreError(f"{label} must not be a symlink")
+        if not stat.S_ISREG(st.st_mode):
+            raise WorkflowStoreError(f"{label} must be a regular file")
+        if st.st_size > max_bytes:
+            raise WorkflowStoreError(f"{label} exceeds the {max_bytes}-byte limit")
+        raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise WorkflowStoreError(f"{label} exceeds the {max_bytes}-byte limit")
+        return raw
 
 
 def _write_temp_bytes(target: Path, payload: bytes) -> Path:
@@ -915,21 +990,11 @@ def save_workflow(
         try:
             wf_tmp = _write_temp_bytes(wf_path, workflow_bytes)
             lock_tmp = _write_temp_bytes(lock_path, lock_bytes)
-            if wf_path.is_file():
-                wf_size = wf_path.stat().st_size
-                if wf_size > MAX_WORKFLOW_BYTES:
-                    raise WorkflowStoreError(f"{wf_filename} exceeds the {MAX_WORKFLOW_BYTES}-byte limit")
-                existing_wf_bytes = wf_path.read_bytes()
-                if len(existing_wf_bytes) > MAX_WORKFLOW_BYTES:
-                    raise WorkflowStoreError(f"{wf_filename} exceeds the {MAX_WORKFLOW_BYTES}-byte limit")
+            existing_wf_bytes = _read_existing_file_nofollow(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
+            if existing_wf_bytes is not None:
                 wf_backup = _write_temp_bytes(wf_path, existing_wf_bytes)
-            if lock_path.is_file():
-                lock_size = lock_path.stat().st_size
-                if lock_size > MAX_LOCK_BYTES:
-                    raise WorkflowStoreError(f"{lock_filename} exceeds the {MAX_LOCK_BYTES}-byte limit")
-                existing_lock_bytes = lock_path.read_bytes()
-                if len(existing_lock_bytes) > MAX_LOCK_BYTES:
-                    raise WorkflowStoreError(f"{lock_filename} exceeds the {MAX_LOCK_BYTES}-byte limit")
+            existing_lock_bytes = _read_existing_file_nofollow(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
+            if existing_lock_bytes is not None:
                 lock_backup = _write_temp_bytes(lock_path, existing_lock_bytes)
 
             os.replace(wf_tmp, wf_path)
@@ -1126,9 +1191,10 @@ def verify_lock(
     wf_path = _resolve_within_root(root, wf_filename, label=wf_filename)
     lock_path = _resolve_within_root(root, lock_filename, label=lock_filename)
 
-    raw_lock, _ = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
-    lock_data = _validate_lock_schema(raw_lock, lock_filename)
-    workflow, workflow_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
+    with _workflow_write_lock(root, safe_name):
+        raw_lock, _ = _read_bounded_json(lock_path, max_bytes=MAX_LOCK_BYTES, label=lock_filename)
+        lock_data = _validate_lock_schema(raw_lock, lock_filename)
+        workflow, workflow_raw = _read_bounded_json(wf_path, max_bytes=MAX_WORKFLOW_BYTES, label=wf_filename)
     _check_shape_or_raise(workflow)
 
     drifts: list[dict[str, Any]] = []

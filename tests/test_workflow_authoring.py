@@ -1114,3 +1114,104 @@ def test_workflow_write_lock_posix_honors_timeout(tmp_path: Path, monkeypatch: p
 
     assert flags_seen
     assert all(flag == (_FakeFcntl.LOCK_EX | _FakeFcntl.LOCK_NB) for flag in flags_seen)
+
+
+def test_save_workflow_backup_read_rejects_symlink_without_copying_outside_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir()
+    outside = tmp_path / "secret.json"
+    outside.write_text('{"secret": "do-not-copy"}', encoding="utf-8")
+
+    wf = create_workflow(template="txt2img")["workflow"]
+    save_workflow(wf_dir, "linked", wf)
+    wf_path = wf_dir / "linked.json"
+
+    # Simulate a TOCTOU swap right after containment check (during build_lock_manifest).
+    real_build = store_mod.build_lock_manifest
+
+    def _swap_to_symlink(**kwargs):
+        manifest = real_build(**kwargs)
+        wf_path.unlink()
+        try:
+            wf_path.symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks are not permitted in this environment")
+        return manifest
+
+    monkeypatch.setattr(store_mod, "build_lock_manifest", _swap_to_symlink)
+
+    with pytest.raises(WorkflowStoreError, match="must not be a symlink"):
+        save_workflow(wf_dir, "linked", wf, overwrite=True)
+
+    # Ensure no backup temp file leaked outside bytes.
+    assert list(wf_dir.glob(".linked.json.*.tmp")) == []
+
+
+def test_read_existing_file_nofollow_posix_rejects_eloop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    seen_flags: list[int] = []
+    nofollow = getattr(os, "O_NOFOLLOW", 0x20000)
+
+    def _fake_open(path: str, flags: int) -> int:
+        seen_flags.append(flags)
+        raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "O_NOFOLLOW", nofollow, raising=False)
+    monkeypatch.setattr(os, "open", _fake_open)
+
+    with pytest.raises(WorkflowStoreError, match="must not be a symlink"):
+        store_mod._read_existing_file_nofollow(tmp_path / "linked.json", max_bytes=1024, label="linked.json")
+
+    assert seen_flags == [os.O_RDONLY | nofollow]
+
+
+def test_verify_lock_acquires_workflow_write_lock_only_around_pair_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dcc_mcp_comfyui.workflow_store as store_mod
+
+    wf_dir = tmp_path / "workflows"
+    wf = create_workflow(template="txt2img")["workflow"]
+    save_workflow(wf_dir, "pair_lock", wf)
+
+    events: list[str] = []
+    real_lock = store_mod._workflow_write_lock
+    real_read = store_mod._read_bounded_json
+    real_extract = store_mod.extract_model_references
+
+    @contextmanager
+    def _tracked_lock(root: Path, name: str, *, timeout: float = 10.0):
+        events.append(f"lock_enter:{name}")
+        with real_lock(root, name, timeout=timeout):
+            yield
+        events.append(f"lock_exit:{name}")
+
+    def _tracked_read(path: Path, *, max_bytes: int, label: str):
+        events.append(f"read:{label}")
+        return real_read(path, max_bytes=max_bytes, label=label)
+
+    def _tracked_extract(graph, *, available_folders=None):
+        events.append("drift_checks_start")
+        return real_extract(graph, available_folders=available_folders)
+
+    monkeypatch.setattr(store_mod, "_workflow_write_lock", _tracked_lock)
+    monkeypatch.setattr(store_mod, "_read_bounded_json", _tracked_read)
+    monkeypatch.setattr(store_mod, "extract_model_references", _tracked_extract)
+
+    report = verify_lock(wf_dir, "pair_lock", check_live=False)
+    assert report["lock_valid"] is True
+    assert events == [
+        "lock_enter:pair_lock",
+        "read:pair_lock.lock.json",
+        "read:pair_lock.json",
+        "lock_exit:pair_lock",
+        "drift_checks_start",
+    ]
