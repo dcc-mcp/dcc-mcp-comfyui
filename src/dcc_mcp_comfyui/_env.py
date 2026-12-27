@@ -15,6 +15,9 @@ ENV_COMFYUI_TIMEOUT = "DCC_MCP_COMFYUI_TIMEOUT"
 ENV_COMFYUI_INPUT_DIR = "DCC_MCP_COMFYUI_INPUT_DIR"
 ENV_SYNC_SOURCE_ROOT = "DCC_MCP_COMFYUI_SYNC_SOURCE_ROOT"
 ENV_SYNC_MAX_ASSET_BYTES = "DCC_MCP_COMFYUI_SYNC_MAX_ASSET_BYTES"
+ENV_COMFYUI_WORKFLOW_DIR = "DCC_MCP_COMFYUI_WORKFLOW_DIR"
+ENV_COMFYUI_MODELS_DIR = "DCC_MCP_COMFYUI_MODELS_DIR"
+ENV_COMFYUI_CUSTOM_NODES_DIR = "DCC_MCP_COMFYUI_CUSTOM_NODES_DIR"
 ENV_ENABLE_GATEWAY_FAILOVER = "DCC_MCP_COMFYUI_ENABLE_GATEWAY_FAILOVER"
 
 DEFAULT_COMFYUI_BASE_URL = "http://127.0.0.1:8188"
@@ -72,6 +75,26 @@ def resolve_sync_max_asset_bytes(value: Optional[int] = None) -> int:
     if resolved <= 0:
         raise ValueError(f"{ENV_SYNC_MAX_ASSET_BYTES} must be greater than zero")
     return resolved
+
+
+def resolve_comfyui_workflow_dir(value: Optional[str] = None) -> str:
+    """Return the operator-configured workflow store root directory."""
+    resolved = str(value or os.environ.get(ENV_COMFYUI_WORKFLOW_DIR, "")).strip()
+    if not resolved:
+        raise ValueError(f"{ENV_COMFYUI_WORKFLOW_DIR} must be configured for workflow library operations")
+    return resolved
+
+
+def resolve_comfyui_models_dir(value: Optional[str] = None) -> Optional[str]:
+    """Return the optional operator-configured ComfyUI models directory."""
+    resolved = str(value if value is not None else os.environ.get(ENV_COMFYUI_MODELS_DIR, "")).strip()
+    return resolved or None
+
+
+def resolve_comfyui_custom_nodes_dir(value: Optional[str] = None) -> Optional[str]:
+    """Return the optional operator-configured ComfyUI custom_nodes directory."""
+    resolved = str(value if value is not None else os.environ.get(ENV_COMFYUI_CUSTOM_NODES_DIR, "")).strip()
+    return resolved or None
 
 
 def resolve_enable_gateway_failover(value: Optional[bool]) -> bool:
