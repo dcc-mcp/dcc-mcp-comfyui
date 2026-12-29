@@ -3,13 +3,13 @@ name: CI
 on:
   workflow_dispatch:
   push:
-    branches: [main, "release-please--branches--**"]
+    branches: [main]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') && format('-noop-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -19,6 +19,7 @@ env:
 
 jobs:
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
     name: Test Python ${{ matrix.python }} / Core ${{ matrix.core-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -52,6 +53,7 @@ jobs:
         run: python scripts/ci/doctor_smoke.py
 
   lint-and-build:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
     name: Lint, package, and validate Skills
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -100,6 +102,7 @@ jobs:
           python -c "import importlib.metadata as m, subprocess; expected = m.version('dcc-mcp-comfyui'); actual = subprocess.check_output(['dcc-mcp-comfyui', '--version'], text=True).strip(); assert actual == expected, (actual, expected)"
 
   comfyui-integration:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
     name: ComfyUI v0.32.0 asset sync
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -195,6 +198,7 @@ jobs:
             --input-root "$input_root"
 
   recipe-integration:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
     name: Native recipe contracts and image roundtrip
     runs-on: ubuntu-latest
     timeout-minutes: 30
