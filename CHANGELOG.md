@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.10](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.9...v0.1.10) (2026-12-29)
+
+
+### Features
+
+* **workflow:** add graph authoring, workspace library, and provenance lock ([cf75515](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/cf75515818a7ea448469a8cf5299598957b8d505))
+* **workflow:** add graph authoring, workspace library, and provenance lock ([ef8c581](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/ef8c5813de1dbde0eb1572f8c09a0e9de80cf41f))
+
+
+### Bug Fixes
+
+* **workflow:** fail closed on incomplete provenance lock manifests ([64af788](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/64af788a69f9e42888224fc317b8ddb856011553))
+* **workflow:** harden lock verification, rollback, and CI tool counts ([4055663](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/4055663f5d05a4511d0c3f36aa9f2e4e9a035306))
+* **workflow:** preserve offline locks, runtime drift checks, and rollback safety ([d116073](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/d1160736e837f59c3a853aaad1734ce83f6b2759))
+* **workflow:** read backups without following symlinks and lock verify reads ([d413704](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/d413704e54be2d8e7889ba4a4413761120cd9c8d))
+* **workflow:** support read-only verify locks and nonblocking backup opens ([f4087d5](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/f4087d53c7258974a80d98dbc398502eac03b46f))
+
+
+### Documentation
+
+* refresh the generated DCC Buddy host matrix pointer ([584fc61](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/584fc618f7531b671f73a2406fd1e3462cfa5c6b))
+* refresh the generated DCC Buddy host matrix pointer ([66940f8](https://github.com/dcc-mcp/dcc-mcp-comfyui/commit/66940f8de9c49ee0354d214edd09fc87f724e305))
+
 ## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-comfyui/compare/v0.1.8...v0.1.9) (2026-12-24)
 
 
